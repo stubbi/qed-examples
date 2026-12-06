@@ -1,0 +1,6 @@
+name = "qed-examples"
+version = "0.1.0"
+defaultTargets = ["QedExamples"]
+
+[[lean_lib]]
+name = "QedExamples"
