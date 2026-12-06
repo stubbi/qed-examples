@@ -11,3 +11,5 @@ entry QED shows:
 | `QedExamples/Open.lean` | Open statements: famous conjectures whose own proof is `sorry`. `goldbach_ten` uses one of them and is not listed |
 
 Build it with `lake build`. The statements are what Lean checked; the docstrings are ours.
+
+QED verifies this repository at the commit named in `stubbi/cloud` (`deploy/apps/qed/worker.yaml`). Each run's page on qedsquare.com lists the commands that reproduce it.
