@@ -5,7 +5,7 @@ defaultTargets = ["QedRegistryClient"]
 [[require]]
 name = "qed_registry_base"
 git = "https://github.com/stubbi/qed-examples"
-rev = "a75bd8e76dd1408413ea763571fb7454d99476b4"
+rev = "72d92cf3a62731142755e7714691dc9020d38412"
 subDir = "registry-base"
 
 [[lean_lib]]

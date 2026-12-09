@@ -1,0 +1,9 @@
+name = "qed_registry_alt"
+version = "0.1.0"
+defaultTargets = ["QedRegistryAlt", "QedRegistryAltUnused"]
+
+[[lean_lib]]
+name = "QedRegistryAlt"
+
+[[lean_lib]]
+name = "QedRegistryAltUnused"

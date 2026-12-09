@@ -1,0 +1,18 @@
+name = "qed_registry_final"
+version = "0.1.0"
+defaultTargets = ["QedRegistryFinal"]
+
+[[require]]
+name = "qed_registry_client"
+git = "https://github.com/stubbi/qed-examples"
+rev = "fc7057039db6f5d03626f75adbaadb7b5425d76b"
+subDir = "registry-client"
+
+[[require]]
+name = "qed_registry_alt"
+git = "https://github.com/stubbi/qed-examples"
+rev = "72d92cf3a62731142755e7714691dc9020d38412"
+subDir = "registry-alt"
+
+[[lean_lib]]
+name = "QedRegistryFinal"
