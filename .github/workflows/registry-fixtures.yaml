@@ -54,7 +54,10 @@ jobs:
           export GIT_CONFIG_KEY_0="url.file://$GITHUB_WORKSPACE.insteadOf"
           export GIT_CONFIG_VALUE_0=https://github.com/stubbi/qed-examples
           export GIT_ALLOW_PROTOCOL=file
-          for dir in registry-base registry-alt registry-client registry-final; do
+          for dir in registry-base registry-alt; do
+            (cd "$dir"; "$lake" --no-cache build)
+          done
+          for dir in registry-client registry-final; do
             (
               cd "$dir"
               "$lake" update
