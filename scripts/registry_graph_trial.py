@@ -1,4 +1,5 @@
 """Stock Lake transport trial for the fixed reviewed transitive fixture."""
+
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,7 +12,17 @@ import tempfile
 import threading
 import time
 
-from registry_qualification import MAX_OBJECT, QualificationError, checked_bytes, decode, hex_id, lake_env, require, run, verify_files
+from registry_qualification import (
+    MAX_OBJECT,
+    QualificationError,
+    checked_bytes,
+    decode,
+    hex_id,
+    lake_env,
+    require,
+    run,
+    verify_files,
+)
 
 
 @dataclass(frozen=True)
@@ -23,13 +34,27 @@ class Fixture:
     used_modules: tuple[str, ...]
 
 
-BASE = Fixture("qed_registry_base", "registry-base", "72d92cf3a62731142755e7714691dc9020d38412",
-               ("QedRegistryBase", "QedRegistryListSum", "QedRegistryScalar"),
-               ("QedRegistryBase", "QedRegistryListSum", "QedRegistryScalar"))
-ALT = Fixture("qed_registry_alt", "registry-alt", BASE.revision,
-              ("QedRegistryAlt", "QedRegistryAltUnused"), ("QedRegistryAlt",))
-MID = Fixture("qed_registry_client", "registry-client", "fc7057039db6f5d03626f75adbaadb7b5425d76b",
-              ("QedRegistryClient",), ("QedRegistryClient",))
+BASE = Fixture(
+    "qed_registry_base",
+    "registry-base",
+    "72d92cf3a62731142755e7714691dc9020d38412",
+    ("QedRegistryBase", "QedRegistryListSum", "QedRegistryScalar"),
+    ("QedRegistryBase", "QedRegistryListSum", "QedRegistryScalar"),
+)
+ALT = Fixture(
+    "qed_registry_alt",
+    "registry-alt",
+    BASE.revision,
+    ("QedRegistryAlt", "QedRegistryAltUnused"),
+    ("QedRegistryAlt",),
+)
+MID = Fixture(
+    "qed_registry_client",
+    "registry-client",
+    "fc7057039db6f5d03626f75adbaadb7b5425d76b",
+    ("QedRegistryClient",),
+    ("QedRegistryClient",),
+)
 FIXTURES = (BASE, ALT, MID)
 FINAL_REV = "dcad7ca1ba2bf2946a792004647a8764b60bfef1"
 REPO_URL = "https://github.com/stubbi/qed-examples"
@@ -47,21 +72,33 @@ class Delivery:
 
 def route_table(deliveries):
     """Derive the only routes the relay may send to the public registry."""
-    require(len(deliveries) == len(FIXTURES) and
-            {d.fixture for d in deliveries} == set(FIXTURES) and
-            len({d.root for d in deliveries}) == len(FIXTURES),
-            "exact fixture delivery roster differs")
+    require(
+        len(deliveries) == len(FIXTURES)
+        and {d.fixture for d in deliveries} == set(FIXTURES)
+        and len({d.root for d in deliveries}) == len(FIXTURES),
+        "exact fixture delivery roster differs",
+    )
     table = {}
 
     def add(local, upstream, identity):
-        require(local not in table and isinstance(identity, tuple) and len(identity) == 2 and
-                hex_id(identity[0]) and type(identity[1]) is int and 0 < identity[1] <= MAX_OBJECT,
-                "invalid or duplicate exact delivery identity")
+        require(
+            local not in table
+            and isinstance(identity, tuple)
+            and len(identity) == 2
+            and hex_id(identity[0])
+            and type(identity[1]) is int
+            and 0 < identity[1] <= MAX_OBJECT,
+            "invalid or duplicate exact delivery identity",
+        )
         table[local] = (upstream, identity)
 
     for d in deliveries:
-        require(re.fullmatch(r"/api/v1/packages/[0-9a-f]{64}/[0-9a-f]{64}", d.root) is not None and
-                len(d.archives) == len(d.fixture.own_modules), "exact package coordinates or archive roster differs")
+        require(
+            re.fullmatch(r"/api/v1/packages/[0-9a-f]{64}/[0-9a-f]{64}", d.root)
+            is not None
+            and len(d.archives) == len(d.fixture.own_modules),
+            "exact package coordinates or archive roster differs",
+        )
         suffix = f"/{d.fixture.package}/{d.fixture.revision}.jsonl"
         add("/r" + suffix, d.root + "/lake/revisions" + suffix, d.mapping)
         for lake_hash, identity in d.archives.items():
@@ -74,14 +111,32 @@ def route_table(deliveries):
 def validate_final_lock(lock):
     """Check the whole stock manifest, including its parent-relative inherited bit."""
     rows = [
-        {"url": REPO_URL, "type": "git", "subDir": f.directory, "scope": "",
-         "rev": f.revision, "name": f.package, "manifestFile": "lake-manifest.json",
-         "inputRev": f.revision, "inherited": f == BASE, "configFile": "lakefile.toml"}
+        {
+            "url": REPO_URL,
+            "type": "git",
+            "subDir": f.directory,
+            "scope": "",
+            "rev": f.revision,
+            "name": f.package,
+            "manifestFile": "lake-manifest.json",
+            "inputRev": f.revision,
+            "inherited": f == BASE,
+            "configFile": "lakefile.toml",
+        }
         for f in (ALT, MID, BASE)
     ]
-    require(lock == {"version": "1.2.0", "packagesDir": ".lake/packages", "packages": rows,
-                     "name": "qed_registry_final", "lakeDir": ".lake", "fixedToolchain": False},
-            "exact final fixture lock differs")
+    require(
+        lock
+        == {
+            "version": "1.2.0",
+            "packagesDir": ".lake/packages",
+            "packages": rows,
+            "name": "qed_registry_final",
+            "lakeDir": ".lake",
+            "fixedToolchain": False,
+        },
+        "exact final fixture lock differs",
+    )
     return True
 
 
@@ -114,7 +169,12 @@ def checked_graph_relay(fetch, deliveries):
             upstream, expected = route
             try:
                 raw = checked_bytes(fetch(upstream, expected[1]), *expected)
-            except (QualificationError, OSError, http.client.HTTPException, TimeoutError):
+            except (
+                QualificationError,
+                OSError,
+                http.client.HTTPException,
+                TimeoutError,
+            ):
                 with lock:
                     errors.append("stock response could not be verified")
                 self.send_error(502)
@@ -139,9 +199,13 @@ def checked_graph_relay(fetch, deliveries):
 
 
 def git_env():
-    return {"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
-            "GIT_ALLOW_PROTOCOL": "file"}
+    return {
+        "PATH": os.defpath,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ALLOW_PROTOCOL": "file",
+    }
 
 
 def copy_fixture_source(repo, root, directory, revision, expected):
@@ -153,14 +217,21 @@ def copy_fixture_source(repo, root, directory, revision, expected):
     for row in listing.splitlines():
         metadata, path = row.split("\t", 1)
         mode, kind, _ = metadata.split()
-        require(mode == "100644" and kind == "blob" and path.startswith(directory + "/"),
-                "fixture has a non-regular source path")
+        require(
+            mode == "100644" and kind == "blob" and path.startswith(directory + "/"),
+            "fixture has a non-regular source path",
+        )
         name = path.removeprefix(directory + "/")
-        require(re.fullmatch(r"[A-Za-z0-9_.-]+", name) is not None and name not in (".", "..") and
-                name not in paths, "fixture source path differs")
+        require(
+            re.fullmatch(r"[A-Za-z0-9_.-]+", name) is not None
+            and name not in (".", "..")
+            and name not in paths,
+            "fixture source path differs",
+        )
         paths.add(name)
-        raw = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repo,
-                                      env=env, timeout=15)
+        raw = subprocess.check_output(
+            ["git", "show", f"{revision}:{path}"], cwd=repo, env=env, timeout=15
+        )
         require(len(raw) <= 1 << 20, "fixture source exceeds read bound")
         (root / name).write_bytes(raw)
     require(paths == set(expected), "exact fixture source roster differs")
@@ -171,26 +242,52 @@ def clone_dependency(repo, root, fixture):
     package = root / ".lake/packages" / fixture.package
     package.parent.mkdir(parents=True, exist_ok=True)
     env = git_env()
-    run(["git", "clone", "--quiet", "--no-hardlinks", "--no-checkout", repo, package], root, env)
+    run(
+        ["git", "clone", "--quiet", "--no-hardlinks", "--no-checkout", repo, package],
+        root,
+        env,
+    )
     run(["git", "checkout", "--quiet", "--detach", fixture.revision], package, env)
     run(["git", "remote", "set-url", "origin", REPO_URL], package, env)
     _, revision = run(["git", "rev-parse", "HEAD"], package, env)
-    require(revision.strip() == fixture.revision, "exact dependency Git revision differs")
+    require(
+        revision.strip() == fixture.revision, "exact dependency Git revision differs"
+    )
     return package / fixture.directory
 
 
 def clone_final(repo, root):
-    copy_fixture_source(repo, root, "registry-final", FINAL_REV,
-                        {".gitignore", "LICENSE", "QedRegistryFinal.lean", "README.md",
-                         "lake-manifest.json", "lakefile.toml", "lean-toolchain"})
+    copy_fixture_source(
+        repo,
+        root,
+        "registry-final",
+        FINAL_REV,
+        {
+            ".gitignore",
+            "LICENSE",
+            "QedRegistryFinal.lean",
+            "README.md",
+            "lake-manifest.json",
+            "lakefile.toml",
+            "lean-toolchain",
+        },
+    )
     validate_final_lock(decode((root / "lake-manifest.json").read_bytes()))
-    return {fixture.package: clone_dependency(repo, root, fixture) for fixture in FIXTURES}
+    return {
+        fixture.package: clone_dependency(repo, root, fixture) for fixture in FIXTURES
+    }
 
 
 def module_files(modules):
-    return {f".lake/build/{directory}/{module}{suffix}"
-            for module in modules
-            for directory, suffix in (("lib/lean", ".olean"), ("lib/lean", ".ilean"), ("ir", ".c"))}
+    return {
+        f".lake/build/{directory}/{module}{suffix}"
+        for module in modules
+        for directory, suffix in (
+            ("lib/lean", ".olean"),
+            ("lib/lean", ".ilean"),
+            ("ir", ".c"),
+        )
+    }
 
 
 def build_names(log, action):
@@ -199,14 +296,24 @@ def build_names(log, action):
 
 def verify_dependency_source(repo, dependency, delivery):
     f = delivery.fixture
-    _, listing = run(["git", "ls-tree", "-r", "--name-only", f.revision, f.directory],
-                     repo, git_env())
-    require({p.removeprefix(f.directory + "/") for p in listing.splitlines()} == set(delivery.sources),
-            "exact dependency source roster differs")
+    _, listing = run(
+        ["git", "ls-tree", "-r", "--name-only", f.revision, f.directory],
+        repo,
+        git_env(),
+    )
+    require(
+        {p.removeprefix(f.directory + "/") for p in listing.splitlines()}
+        == set(delivery.sources),
+        "exact dependency source roster differs",
+    )
     verify_files(dependency, delivery.sources)
-    require(set(delivery.restored) == module_files(f.used_modules) and
-            not any((dependency / path).exists() for path in module_files(f.own_modules)),
-            "expected compiled roster or fresh checkout differs")
+    require(
+        set(delivery.restored) == module_files(f.used_modules)
+        and not any(
+            (dependency / path).exists() for path in module_files(f.own_modules)
+        ),
+        "expected compiled roster or fresh checkout differs",
+    )
 
 
 def measure_graph(repo, lean_root, deliveries, fetch):
@@ -233,66 +340,119 @@ def measure_graph(repo, lean_root, deliveries, fetch):
                 nested = clone_dependency(repo, deps[MID.package], BASE)
                 verify_dependency_source(repo, nested, by_package[BASE.package])
                 config = trial / "lake.toml"
-                config.write_text("" if mode == "cold" else f'''cache.defaultService = "qed"
+                config.write_text(
+                    ""
+                    if mode == "cold"
+                    else f"""cache.defaultService = "qed"
 [[cache.service]]
 name = "qed"
 kind = "s3"
 artifactEndpoint = "http://127.0.0.1:{relay.server_port}/a"
 revisionEndpoint = "http://127.0.0.1:{relay.server_port}/r"
-''')
+"""
+                )
                 env = lake_env(trial, lean_root, config)
                 env["GIT_ALLOW_PROTOCOL"] = "file"
                 result[mode + "_setup_seconds"] = time.monotonic() - start
                 mapping_paths = {f"/r/{f.package}/{f.revision}.jsonl" for f in FIXTURES}
                 if mode == "lazy":
                     result["mapping_seconds"] = sum(
-                        run([lake, "cache", "get", "--service=qed", f"--scope={f.package}",
-                             f"--rev={f.revision}", "--mappings-only"], deps[f.package], env)[0]
-                        for f in FIXTURES)
-                    require(set(relay.hits) == mapping_paths and len(relay.hits) == len(FIXTURES)
-                            and not relay.errors, "stock exact mapping roster differs")
+                        run(
+                            [
+                                lake,
+                                "cache",
+                                "get",
+                                "--service=qed",
+                                f"--scope={f.package}",
+                                f"--rev={f.revision}",
+                                "--mappings-only",
+                            ],
+                            deps[f.package],
+                            env,
+                        )[0]
+                        for f in FIXTURES
+                    )
+                    require(
+                        set(relay.hits) == mapping_paths
+                        and len(relay.hits) == len(FIXTURES)
+                        and not relay.errors,
+                        "stock exact mapping roster differs",
+                    )
                 command = [lake, "-v", "build"]
                 if mode == "cold":
                     command.insert(1, "--no-cache")
                 seconds, log = run(command, client, env)
                 result[mode + "_build_seconds"] = seconds
-                require((client / ".lake/build/lib/lean/QedRegistryFinal.olean").is_file(),
-                        "final theorem did not build")
+                require(
+                    (client / ".lake/build/lib/lean/QedRegistryFinal.olean").is_file(),
+                    "final theorem did not build",
+                )
                 if mode == "cold":
-                    require(build_names(log, "Built") == used | {"QedRegistryFinal"} and not relay.hits,
-                            "cold trial did not compile the exact used closure")
+                    require(
+                        build_names(log, "Built") == used | {"QedRegistryFinal"}
+                        and not relay.hits,
+                        "cold trial did not compile the exact used closure",
+                    )
                     continue
-                require(build_names(log, "Built") == {"QedRegistryFinal"} and
-                        build_names(log, "Fetched") == used and not relay.errors,
-                        "lazy trial rebuilt a dependency or did not fetch the complete used closure")
+                require(
+                    build_names(log, "Built") == {"QedRegistryFinal"}
+                    and build_names(log, "Fetched") == used
+                    and not relay.errors,
+                    "lazy trial rebuilt a dependency or did not fetch the complete used closure",
+                )
                 archives = [path for path in relay.hits if path.startswith("/a/")]
-                require(len(relay.hits) == len(archives) + len(mapping_paths) and
-                        set(relay.hits) - set(archives) == mapping_paths and
-                        all(sum(path.startswith("/a/" + f.package + "/") for path in archives)
-                            == len(f.used_modules) for f in FIXTURES),
-                        "lazy archive roster differs")
+                require(
+                    len(relay.hits) == len(archives) + len(mapping_paths)
+                    and set(relay.hits) - set(archives) == mapping_paths
+                    and all(
+                        sum(
+                            path.startswith("/a/" + f.package + "/")
+                            for path in archives
+                        )
+                        == len(f.used_modules)
+                        for f in FIXTURES
+                    ),
+                    "lazy archive roster differs",
+                )
                 for package, dep in deps.items():
                     d = by_package[package]
                     verify_files(dep, d.restored)
-                    require(not any((dep / path).exists()
-                                    for path in module_files(set(d.fixture.own_modules) - set(d.fixture.used_modules))),
-                            "unused module was restored")
+                    require(
+                        not any(
+                            (dep / path).exists()
+                            for path in module_files(
+                                set(d.fixture.own_modules) - set(d.fixture.used_modules)
+                            )
+                        ),
+                        "unused module was restored",
+                    )
                 result["mapping_count"] = len(mapping_paths)
                 result["archive_count"] = len(archives)
                 result["archive_bytes"] = sum(routes[path][1][1] for path in archives)
-                result["restored_artifact_count"] = sum(len(d.restored) for d in deliveries)
+                result["restored_artifact_count"] = sum(
+                    len(d.restored) for d in deliveries
+                )
                 result["verified_archives"] = {
-                    path.removeprefix("/a/"): {"sha256": routes[path][1][0], "bytes": routes[path][1][1]}
-                    for path in sorted(archives)}
+                    path.removeprefix("/a/"): {
+                        "sha256": routes[path][1][0],
+                        "bytes": routes[path][1][1],
+                    }
+                    for path in sorted(archives)
+                }
                 result["restored_artifacts"] = {
                     package: {p: digest for p, (digest, _) in d.restored.items()}
-                    for package, d in by_package.items()}
+                    for package, d in by_package.items()
+                }
                 result["unused_alt_not_fetched"] = True
                 before = list(relay.hits)
                 seconds, log = run([lake, "-v", "build"], client, env)
-                require(relay.hits == before and not relay.errors and
-                        not build_names(log, "Built") and not build_names(log, "Fetched"),
-                        "warm repeat requested or rebuilt dependencies")
+                require(
+                    relay.hits == before
+                    and not relay.errors
+                    and not build_names(log, "Built")
+                    and not build_names(log, "Fetched"),
+                    "warm repeat requested or rebuilt dependencies",
+                )
                 for package, dep in deps.items():
                     verify_files(dep, by_package[package].restored)
                 result["warm_seconds"] = seconds
