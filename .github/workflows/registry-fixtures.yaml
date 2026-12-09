@@ -1,0 +1,64 @@
+name: Check registry fixtures
+
+on:
+  pull_request:
+    paths:
+      - 'registry-base/**'
+      - 'registry-alt/**'
+      - 'registry-client/**'
+      - 'registry-final/**'
+      - '.github/workflows/registry-fixtures.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'registry-base/**'
+      - 'registry-alt/**'
+      - 'registry-client/**'
+      - 'registry-final/**'
+      - '.github/workflows/registry-fixtures.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install exact Lean 4.33.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/lean-4.33.1-linux.tar.zst"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 300 --max-filesize 2147483648 \
+            https://github.com/leanprover/lean4/releases/download/v4.33.1/lean-4.33.1-linux.tar.zst \
+            --output "$archive"
+          echo "890afd185370f85666025b883914ab4f4b339136f8c96167b69cfb62aecaf235  $archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/lean-4.33.1"
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP/lean-4.33.1" --strip-components=1
+          "$RUNNER_TEMP/lean-4.33.1/bin/lake" --version
+      - name: Check exact Git lock and build every fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          lake="$RUNNER_TEMP/lean-4.33.1/bin/lake"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+          # Resolve all exact fixture commit pins from this checked-out repository.
+          # Do not contact another Git repository or change the lock's stored URL.
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.file://$GITHUB_WORKSPACE.insteadOf"
+          export GIT_CONFIG_VALUE_0=https://github.com/stubbi/qed-examples
+          export GIT_ALLOW_PROTOCOL=file
+          for dir in registry-base registry-alt registry-client registry-final; do
+            (
+              cd "$dir"
+              "$lake" update
+              "$lake" --no-cache build
+            )
+          done
+          git diff --exit-code -- registry-base registry-alt registry-client registry-final
