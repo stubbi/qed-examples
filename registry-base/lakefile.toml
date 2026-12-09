@@ -1,0 +1,6 @@
+name = "qed_registry_base"
+version = "0.1.0"
+defaultTargets = ["QedRegistryBase"]
+
+[[lean_lib]]
+name = "QedRegistryBase"
