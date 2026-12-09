@@ -1,0 +1,16 @@
+{"version": "1.2.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"url": "https://github.com/stubbi/qed-examples",
+   "type": "git",
+   "subDir": "registry-base",
+   "scope": "",
+   "rev": "a75bd8e76dd1408413ea763571fb7454d99476b4",
+   "name": "qed_registry_base",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "a75bd8e76dd1408413ea763571fb7454d99476b4",
+   "inherited": false,
+   "configFile": "lakefile.toml"}],
+ "name": "qed_registry_client",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

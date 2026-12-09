@@ -1,0 +1,12 @@
+name = "qed_registry_client"
+version = "0.1.0"
+defaultTargets = ["QedRegistryClient"]
+
+[[require]]
+name = "qed_registry_base"
+git = "https://github.com/stubbi/qed-examples"
+rev = "a75bd8e76dd1408413ea763571fb7454d99476b4"
+subDir = "registry-base"
+
+[[lean_lib]]
+name = "QedRegistryClient"
