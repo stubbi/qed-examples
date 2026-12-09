@@ -4,3 +4,9 @@ defaultTargets = ["QedRegistryBase"]
 
 [[lean_lib]]
 name = "QedRegistryBase"
+
+[[lean_lib]]
+name = "QedRegistryScalar"
+
+[[lean_lib]]
+name = "QedRegistryListSum"
