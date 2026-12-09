@@ -50,3 +50,36 @@ QED_NATIVE_LEAN_ROOT=/absolute/path/to/lean-4.33.1 python3 -m unittest discover 
 The offline fixture builds the exact sample locally, uses its own temporary
 mapping and archives, and checks the client and stock Lake protocol against
 them. It supplies no production verification evidence.
+
+## Transitive package qualification
+
+The manual **Qualify transitive public registry consumption** workflow selects
+three independently admitted packages (Base, Alt and Mid) at the fixed fixture
+commits. It takes the exact common toolchain and build-profile digests, the
+three exact manifest, transport and verification coordinates, the exact Final verification UUID, and the independently pinned public signing key. It resolves each package by its
+source and exact profile, and fails if the expected admission is absent,
+ambiguous or different. Mid must have a v3 sealed dependency record naming
+the same current signed Base admission, including its original lock pin,
+build key, manifest, transport, verification, attestation and log identities.
+
+The evidence check also compares every exact source-tree entry, each own
+module's normalized import root and ordered direct import part digests,
+each separately sealed observer view and the synthetic root bytes. It checks
+the full replay roster, including inherited modules, from the sealed kernel
+and axiom evidence. It does not substitute this evidence check for a kernel
+replay or trust a source's claim that it compiles.
+
+The stock Lake trial follows the exact Final lock (Alt and Mid direct, Base
+inherited). Its fresh lazy arm loads all three exact maps, fetches only the
+five modules actually used, verifies all fifteen restored artifacts and
+compiles only Final. The deliberately unused sixth module must remain
+unfetched. The cold arm builds the same used closure locally. The warm arm
+must request and compile nothing. The workflow independently checks Final's sealed ordinary passing worker
+attestation and log inclusion using the same three exact earlier signed
+admissions. The counted registry build must have used all three selections
+in lock order, without a fallback, and all seven configured kernels must
+accept the full replay of all modules, including unused Alt. The optional
+capture status is reported separately from the verdict. Final's client-side
+build and QED's worker verification are separate measurements. The workflow performs no QED writes
+or proof submissions and checks current admission eligibility again before
+writing its report.

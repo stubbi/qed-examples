@@ -1,0 +1,86 @@
+name: Qualify transitive public registry consumption
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/registry-graph-qualification.yml'
+  workflow_dispatch:
+    inputs:
+      toolchain_manifest:
+        description: Exact Linux amd64 toolchain manifest SHA-256
+        required: true
+        type: string
+      build_profile:
+        description: Exact registry build profile SHA-256
+        required: true
+        type: string
+      coordinates_json:
+        description: Exact Base, Alt and Mid manifest, transport and verification coordinates
+        required: true
+        type: string
+      final_verification:
+        description: Exact publicly verified Final run UUID
+        required: true
+        type: string
+      log_key_hex:
+        description: Independently pinned 32-byte raw Ed25519 public key, in hex
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-graph-qualification
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the exact Lean distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/lean-4.33.1-linux.tar.zst"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 300 --max-filesize 2147483648 \
+            https://github.com/leanprover/lean4/releases/download/v4.33.1/lean-4.33.1-linux.tar.zst \
+            --output "$archive"
+          echo "890afd185370f85666025b883914ab4f4b339136f8c96167b69cfb62aecaf235  $archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/lean-4.33.1"
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP/lean-4.33.1" --strip-components=1
+          "$RUNNER_TEMP/lean-4.33.1/bin/lake" --version
+      - name: Check the local client contract
+        env:
+          QED_NATIVE_LEAN_ROOT: ${{ runner.temp }}/lean-4.33.1
+        run: python3 -m unittest discover -s scripts -v
+      - name: Measure exact public registry consumption
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TC: ${{ inputs.toolchain_manifest }}
+          PROFILE: ${{ inputs.build_profile }}
+          COORDINATES: ${{ inputs.coordinates_json }}
+          FINAL_VERIFICATION: ${{ inputs.final_verification }}
+          PUBLIC_KEY: ${{ inputs.log_key_hex }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/registry_graph_qualification.py \
+            --toolchain-manifest "$TC" --build-profile "$PROFILE" --coordinates-json "$COORDINATES" \
+            --final-verification "$FINAL_VERIFICATION" --log-key-hex "$PUBLIC_KEY" \
+            --lean-root "$RUNNER_TEMP/lean-4.33.1" --repo "$GITHUB_WORKSPACE" \
+            --report "$RUNNER_TEMP/registry-graph-qualification.json"
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-graph-qualification
+          path: ${{ runner.temp }}/registry-graph-qualification.json
+          if-no-files-found: error
+          retention-days: 30

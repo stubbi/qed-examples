@@ -198,12 +198,13 @@ def mapping_roster(raw, transport, manifest):
     return roster
 
 
-def manifest_files(manifest, toolchain, target_platform=PLATFORM):
+def manifest_files(manifest, toolchain, target_platform=PLATFORM, *,
+                   source_identity=(REPO, BASE_REV, SUBDIR, PACKAGE), own_modules=MODULES, dependency_edges=()):
     build = manifest["build"]
     require(manifest["schema"] == "qed.package-version/v2" and build["schema"] == "qed.package-build/v2" and
             (build["repository"], build["commit"], build["subdirectory"], build["package"]) ==
-            (REPO, BASE_REV, SUBDIR, PACKAGE) and build["toolchain_manifest_sha256"] == toolchain and
-            build["platform"] == target_platform and build["dependency_edges"] == [] and build["declared_inputs"] == [] and
+            source_identity and build["toolchain_manifest_sha256"] == toolchain and
+            build["platform"] == target_platform and build["dependency_edges"] == list(dependency_edges) and build["declared_inputs"] == [] and
             sha(canonical(build)) == manifest["build_key"] and manifest["mount_layout"]["version"] == "registry-v1",
             "exact package build identity differs")
     files = manifest["files"]
@@ -218,7 +219,7 @@ def manifest_files(manifest, toolchain, target_platform=PLATFORM):
                 0 <= record["size"] <= MAX_OBJECT, "invalid package file")
         by_path[path] = record
     modules = manifest["modules"]
-    require(len(modules) == len(MODULES) and {m["identity"]["module"] for m in modules} == MODULES,
+    require(len(modules) == len(own_modules) and {m["identity"]["module"] for m in modules} == set(own_modules),
             "ordinary module roster differs")
     olean = {}
     for module in modules:
@@ -235,19 +236,19 @@ def manifest_files(manifest, toolchain, target_platform=PLATFORM):
     return by_path, olean
 
 
-def validate_archive_readback(readback, transport, by_path):
+def validate_archive_readback(readback, transport, by_path, *, own_modules=MODULES):
     """Bind each independently restored archive to its signed ordinary module."""
     require(readback["schema"] == "qed.lake-archive-readback/v1" and
-            len(readback["records"]) == len(transport["archives"]) == len(MODULES),
+            len(readback["records"]) == len(transport["archives"]) == len(own_modules),
             "archive readback roster differs")
-    modules = set()
+    seen = set()
     for row, archive in zip(readback["records"], transport["archives"]):
         name = row["module"]
-        require(name in MODULES and name not in modules and
+        require(name in own_modules and name not in seen and
                 (row["input_hash"], row["lake_hash"], row["archive_sha256"], row["archive_bytes"]) ==
                 (archive["input_hash"], archive["lake_hash"], archive["sha256"], archive["bytes"]),
                 "restored archive identity differs from stock transport")
-        modules.add(name)
+        seen.add(name)
         paths = [f".lake/build/ir/{name}.c", f".lake/build/lib/lean/{name}.ilean",
                  f".lake/build/lib/lean/{name}.olean"]
         expected = [{"path": path, "bytes": by_path[path]["size"], "sha256": by_path[path]["sha256"]}
@@ -362,8 +363,9 @@ def qualified_steps(steps, claim, image):
     return by_name
 
 
-def validate_coverage_profile(coverage, by_name):
-    names = sorted(MODULES)
+def validate_coverage_profile(coverage, by_name, *, own_modules=MODULES, replay_modules=None):
+    own_names = sorted(own_modules)
+    names = sorted(own_modules if replay_modules is None else replay_modules)
     check = by_name["check:modules"]["outputs"]
     require(check.get("root_imports") == names and hex_id(coverage["root_olean_sha256"]) and
             coverage["root_olean_sha256"] == check["root_olean_sha256"] and
@@ -388,7 +390,7 @@ def validate_coverage_profile(coverage, by_name):
                     not {"checked_export_sha256", "left_out_unsafe", "left_out_partial", "left_out"} & outputs.keys(),
                     "advisory kernel did not check the exact complete export")
     expected = {(observer, target): (label, i) for observer, label in OBSERVERS.items()
-                for i, target in enumerate(names + ["QedRoot"])}
+                for i, target in enumerate(own_names + ["QedRoot"])}
     views = coverage["views"]
     require(isinstance(views, list) and len(views) == len(expected), "sealed coverage view roster differs")
     total = 0
@@ -401,7 +403,7 @@ def validate_coverage_profile(coverage, by_name):
         label, i = expected.pop(key)
         observe = by_name[f"observe:registry-package:{label}"]
         file = view["file"]
-        require(observe["outputs"].get("modules") == names and hex_id(observe["outputs"].get("binary_sha256")) and
+        require(observe["outputs"].get("modules") == own_names and hex_id(observe["outputs"].get("binary_sha256")) and
                 view["mode"] == ("fresh" if target == "QedRoot" else "module") and
                 type(view["step"]) is int and view["step"] == observe["idx"] and
                 isinstance(file, dict) and set(file) == {"path", "bytes", "sha256"} and
@@ -416,16 +418,28 @@ def validate_coverage_profile(coverage, by_name):
             "signed independent archive readback step differs")
 
 
-def qualify_evidence(fetch, toolchain, manifest_sha, transport_sha, verification, log_key, openssl):
+def qualify_exact_evidence(fetch, toolchain, manifest_sha, transport_sha, verification, log_key, openssl,
+                           *, source_identity=(REPO, BASE_REV, SUBDIR, PACKAGE),
+                           own_modules=MODULES, replay_modules=None, profile=None, dependency_edges=(),
+                           lineage_check=None):
+    repository, revision, directory, package_name = source_identity
     json_get = lambda p: decode(fetch(p, MAX_ATTESTATION))
-    query = urlencode({"repository": REPO, "commit": BASE_REV, "subdirectory": SUBDIR,
-                       "toolchain_manifest_sha256": toolchain, "limit": 16})
+    coordinates = {"repository": repository, "commit": revision, "subdirectory": directory,
+                   "toolchain_manifest_sha256": toolchain, "limit": 16}
+    if profile is not None:
+        require(hex_id(profile), "exact build profile differs")
+        coordinates["build_profile_sha256"] = profile
+    query = urlencode(coordinates)
     discovery = json_get("/api/v1/packages/resolve?" + query)
-    require(discovery["has_more"] is False, "truncated package discovery")
+    require(discovery["has_more"] is False and
+            (profile is None or (discovery["ambiguous"] is False and len(discovery["admissions"]) == 1)),
+            "truncated or ambiguous exact-profile package discovery")
     selected = [a for a in discovery["admissions"] if (a["manifest_sha256"], a["transport_sha256"], a["verification_id"]) ==
                 (manifest_sha, transport_sha, verification)]
     require(len(selected) == 1, "exact public admission was not uniquely found")
     admission = selected[0]
+    require(profile is None or admission.get("build_profile_sha256") == profile,
+            "resolved build profile differs")
     require(admission["status"] == "verified" and admission["signing_key_sha256"] == sha(bytes.fromhex(log_key)),
             "public admission or key differs")
     record = json_get(f"/api/v1/verifications/{verification}")
@@ -440,8 +454,8 @@ def qualify_evidence(fetch, toolchain, manifest_sha, transport_sha, verification
             att["claim"]["conditional"] is False and att.get("research_dependency") is None,
             "ordinary independently checked producer evidence differs")
     subject, env = att["subject"], att["environment"]
-    require(subject["kind"] == "project" and subject["repo"] in ("https://" + REPO, "https://" + REPO + ".git") and
-            subject["commit"] == BASE_REV and subject["path"] == SUBDIR and subject["toolchain_file"] == RELEASE and
+    require(subject["kind"] == "project" and subject["repo"] in ("https://" + repository, "https://" + repository + ".git") and
+            subject["commit"] == revision and subject["path"] == directory and subject["toolchain_file"] == RELEASE and
             not subject.get("comparators") and env["toolchain"] == RELEASE and env["lean_githash"] == LEAN_REV and
             env["packages"] == {} and env["kernel_profile"] == "v4.33-fresh+v4.36-advisory",
             "attested repository or verification profile differs")
@@ -464,11 +478,14 @@ def qualify_evidence(fetch, toolchain, manifest_sha, transport_sha, verification
     root = f"/api/v1/packages/{manifest_sha}/{transport_sha}"
     get_object = lambda kind: fetch(f"{root}/objects/{kind}", MAX_OBJECT)
     package = descriptor(get_object("manifest"), manifest_sha)
-    by_path, olean = manifest_files(package, toolchain)
+    by_path, olean = manifest_files(package, toolchain, source_identity=source_identity,
+                                    own_modules=own_modules, dependency_edges=dependency_edges)
     require(package["build_key"] == admission["build_key"] and
             by_path["lake-manifest.json"]["sha256"] == subject["manifest_sha256"], "source lock or build key differs")
-    profile = descriptor(get_object("build_profile"), package["build"]["build_profile_sha256"])
-    require(profile == {"schema": "qed.registry-build-profile/v1", "recipe": "pure-lean-toml-offline-v1",
+    require(profile is None or package["build"]["build_profile_sha256"] == profile,
+            "sealed build profile differs from exact resolution")
+    profile_doc = descriptor(get_object("build_profile"), package["build"]["build_profile_sha256"])
+    require(profile_doc == {"schema": "qed.registry-build-profile/v1", "recipe": "pure-lean-toml-offline-v1",
                         "release": RELEASE, "verifier_image_sha256": pinned_image(image)},
             "sealed build profile does not name the exact verifier image")
     build_outputs = by_name["build:registry-project"]["outputs"]
@@ -476,31 +493,39 @@ def qualify_evidence(fetch, toolchain, manifest_sha, transport_sha, verification
             build_outputs["registry_source_tree_sha256"] == package["build"]["source_tree_sha256"] and
             build_outputs["registry_source_lock_sha256"] == subject["manifest_sha256"] and
             hex_id(build_outputs.get("registry_closure_sha256")) and
-            build_outputs["registry_override_sha256"] is None, "sealed build inputs differ")
+            (lineage_check is not None or build_outputs["registry_override_sha256"] is None),
+            "sealed build inputs differ")
     transport = descriptor(get_object("transport"), transport_sha)
     coverage_query = urlencode({"verification_id": verification, "attestation_sha256": admission["attestation_sha256"]})
     require(type(outputs["coverage_bytes"]) is int and 0 < outputs["coverage_bytes"] <= MAX_COVERAGE,
             "sealed coverage exceeds bound")
     coverage = descriptor(get_object("coverage?" + coverage_query), admission["coverage_sha256"], outputs["coverage_bytes"])
-    require(coverage["schema"] == "qed.registry-package-coverage/v2" and
+    require((lineage_check is not None or coverage["schema"] == "qed.registry-package-coverage/v2") and
             coverage["package_manifest_sha256"] == manifest_sha and coverage["lake_transport_sha256"] == transport_sha and
             coverage["build_key"] == package["build_key"] and coverage["source_lock_sha256"] == subject["manifest_sha256"] and
             coverage["toolchain_manifest_sha256"] == toolchain and coverage["build_profile_sha256"] == package["build"]["build_profile_sha256"] and
             coverage["run_id"] == admission["run_id"] and coverage["image"] == image and
             coverage["preceding_step_sha256"] == [sha(canonical(s)) for s in steps[:capture["idx"]]],
             "sealed coverage report differs")
-    validate_coverage_profile(coverage, by_name)
-    validate_archive_readback(coverage["archive_readback"], transport, by_path)
+    validate_coverage_profile(coverage, by_name, own_modules=own_modules, replay_modules=replay_modules)
+    validate_archive_readback(coverage["archive_readback"], transport, by_path, own_modules=own_modules)
+    if lineage_check is not None:
+        lineage_check(admission, package, coverage, build_outputs, by_name)
     tools = descriptor(get_object("toolchain_manifest"), toolchain)
     require(tools["schema"] == "qed.lean-toolchain/v1" and tools["release"] == RELEASE and
             tools["platform"] == PLATFORM and tools["distribution_sha256"] == DISTRIBUTION,
             "pinned Linux toolchain descriptor differs")
     # Read the stock mapping through exactly the same route Lake will use. The
     # timed trial fetches it independently again to avoid counting preflight as a cache hit.
-    mapping = fetch(f"{root}/lake/revisions/{PACKAGE}/{BASE_REV}.jsonl", MAX_OBJECT)
+    mapping = fetch(f"{root}/lake/revisions/{package_name}/{revision}.jsonl", MAX_OBJECT)
     archives = mapping_roster(mapping, transport, manifest_sha)
-    require(len(archives) == len(MODULES), "sample archive roster differs")
-    return admission, root, tools, by_path, olean, (sha(mapping), len(mapping)), archives
+    require(len(archives) == len(own_modules), "sample archive roster differs")
+    return admission, root, tools, by_path, olean, (sha(mapping), len(mapping)), archives, coverage, package
+
+
+def qualify_evidence(fetch, toolchain, manifest_sha, transport_sha, verification, log_key, openssl):
+    """The original single-package fixture contract."""
+    return qualify_exact_evidence(fetch, toolchain, manifest_sha, transport_sha, verification, log_key, openssl)[:7]
 
 
 @contextlib.contextmanager
