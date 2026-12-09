@@ -40,9 +40,16 @@ ORIGIN = "qedsquare.com"
 MAX_OBJECT = 16 << 20
 MAX_ATTESTATION = 8 << 20
 MAX_SUFFIX = 4096
+MAX_COVERAGE = 8 << 20
+MAX_VIEW = 32 << 20
+MAX_COVERAGE_VIEWS = 512 << 20
 KERNELS = {"kernel:lean-4.33.1", "kernel:lean4lean-4.33.1"}
 ADVISORY = {"kernel:lean-default-4.36", "kernel:lean-paranoid-4.36",
             "kernel:nanoda-4.36", "kernel:con-leche-4.36", "kernel:con-ron-4.36"}
+OBSERVERS = {"lean": "lean", "lean4_lean": "lean4lean"}
+STRICT_HASHES = {"submitted_job_spec_sha256", "admitted_job_spec_sha256",
+                 "final_job_spec_sha256", "pod_spec_sha256", "pod_labels_sha256",
+                 "job_uid_sha256", "pod_uid_sha256", "terminal_status_sha256"}
 
 
 class QualificationError(RuntimeError):
@@ -257,6 +264,158 @@ def validate_archive_readback(readback, transport, by_path):
             "restored trace does not name exact dependency and member indexes")
 
 
+def pinned_image(image):
+    if not isinstance(image, str):
+        return None
+    # Same immutable repository and optional canonical release tag as the Rust reader.
+    match = re.fullmatch(r"ghcr\.io/stubbi/qed-verify(?::main-[0-9]{14}-[0-9a-f]{7})?@sha256:([0-9a-f]{64})", image)
+    return match[1] if match else None
+
+
+def check_isolated_step(step, image):
+    """Check sealed actual terminal Job/Pod evidence, including every dispatched retry."""
+    require(step["image"] == image and step["sandbox"] == "job:gvisor-qed" and
+            step["verdict"] == "ok" and type(step["exit_code"]) is int and
+            step["exit_code"] == 0 and step.get("signal") is None,
+            f"isolated step differs: {step['name']}")
+    timing = step["outputs"].get("kubernetes_timing")
+    require(isinstance(timing, dict) and isinstance(timing.get("attempts"), list),
+            "required actual Kubernetes timing is missing")
+    require(all(isinstance(a, dict) for a in timing["attempts"]), "invalid Job attempt record")
+    dispatched = [a for a in timing["attempts"] if a.get("job_elapsed_ms") is not None]
+    require(dispatched, "required isolated step has no actual dispatched Job")
+    last = dispatched[-1]
+    require(type(last.get("job_exit_code")) is int and last["job_exit_code"] == step["exit_code"] and
+            last.get("job_signal") == step.get("signal") and last.get("job_timed_out") is False,
+            "last dispatched Job does not match the terminal step")
+    digest = pinned_image(image)
+    require(digest is not None, "attested verifier image is not immutable")
+    for attempt in dispatched:
+        elapsed = attempt["job_elapsed_ms"]
+        require(type(elapsed) is int and 0 <= elapsed <= (1 << 64) - 1,
+                "invalid Job elapsed time")
+        pod = attempt.get("pod_timing")
+        readback = pod.get("strict_dependency_readback") if isinstance(pod, dict) else None
+        require(isinstance(readback, dict) and
+                set(readback) == STRICT_HASHES | {"schema", "image", "image_id", "exit_code", "signal"} and
+                readback["schema"] == "qed.strict-dependency-job-readback/v1" and
+                all(hex_id(readback[k]) for k in STRICT_HASHES) and
+                readback["job_uid_sha256"] != readback["pod_uid_sha256"] and
+                readback["image"] == image, "missing or inconsistent actual strict Job/Pod readback")
+        runtime = readback["image_id"]
+        require(isinstance(runtime, str) and
+                (pinned_image(runtime.removeprefix("docker-pullable://")) == digest or
+                 runtime in ("sha256:" + digest, "containerd://sha256:" + digest)),
+                "actual runtime image identity differs")
+        for key, value in (("exit_code", attempt.get("job_exit_code")), ("signal", attempt.get("job_signal"))):
+            require((value is None or type(value) is int and -(1 << 31) <= value < 1 << 31) and
+                    type(readback[key]) is type(value) and readback[key] == value,
+                    "actual readback terminal result differs")
+
+
+def qualified_steps(steps, claim, image):
+    require(pinned_image(image) is not None, "attested verifier image is not immutable")
+    require(isinstance(steps, list) and 0 < len(steps) <= 64 and
+            all(isinstance(s, dict) and isinstance(s.get("name"), str) and
+                type(s.get("idx")) is int and s["idx"] == i and type(s.get("counts")) is bool
+                for i, s in enumerate(steps)), "invalid sealed step sequence")
+    by_name = {step["name"]: step for step in steps}
+    require(len(by_name) == len(steps) and
+            all(s["verdict"] == "ok" for s in steps if s["counts"]) and
+            {name for name, s in by_name.items() if s.get("kind") == "kernel" or name.startswith("kernel:")}
+            == KERNELS | ADVISORY and
+            claim.get("kernels") == {name: "ok" for name in KERNELS | ADVISORY},
+            "qualified kernel roster or claim differs")
+    required = {
+        "build:registry-project": ("build", True),
+        "check:modules": ("analyze", True),
+        "export:project": ("export", True),
+        "measure:registry-lake-file-hashes": ("analyze", False),
+        "measure:registry-lake-archive-readback": ("analyze", False),
+        **{f"observe:registry-package:{label}": ("analyze", False) for label in OBSERVERS.values()},
+        **{name: ("kernel", name in KERNELS) for name in KERNELS | ADVISORY},
+    }
+    for name, (kind, counts) in required.items():
+        step = by_name.get(name)
+        require(step is not None and step.get("kind") == kind and step["counts"] is counts,
+                f"required isolated step differs: {name}")
+        check_isolated_step(step, image)
+    for name, kind, counts in (("analyze", "analyze", True), ("capture:registry-package", "analyze", False),
+                               ("seal", "seal", True)):
+        step = by_name.get(name)
+        require(step is not None and step.get("kind") == kind and step["counts"] is counts and
+                step["verdict"] == "ok", f"required trusted step differs: {name}")
+        if name != "seal":
+            require(step.get("sandbox") == "trusted" and step.get("image") == image and
+                    type(step.get("exit_code")) is int and step["exit_code"] == 0 and step.get("signal") is None,
+                    f"trusted step differs: {name}")
+    position = {name: s["idx"] for name, s in by_name.items()}
+    analyze, stock = position["analyze"], position["measure:registry-lake-file-hashes"]
+    require(position["build:registry-project"] < position["check:modules"] <
+            position["export:project"] < analyze and
+            stock < position["measure:registry-lake-archive-readback"] <
+            position["capture:registry-package"] < position["seal"], "qualified step order differs")
+    kernels = [position[name] for name in KERNELS | ADVISORY]
+    require(analyze < min(kernels) and
+            all(max(kernels) < position[f"observe:registry-package:{label}"] < stock for label in OBSERVERS.values()),
+            "required kernel and observer ordering differs")
+    return by_name
+
+
+def validate_coverage_profile(coverage, by_name):
+    names = sorted(MODULES)
+    check = by_name["check:modules"]["outputs"]
+    require(check.get("root_imports") == names and hex_id(coverage["root_olean_sha256"]) and
+            coverage["root_olean_sha256"] == check["root_olean_sha256"] and
+            type(coverage["root_olean_bytes"]) is int and 0 < coverage["root_olean_bytes"] <= MAX_VIEW and
+            coverage["root_olean_bytes"] == check["root_olean_bytes"],
+            "sealed synthetic root differs from coverage")
+    export = coverage["axioms"]["export_sha256"]
+    require(hex_id(export) and by_name["analyze"]["outputs"].get("project_export_sha256") == export and
+            [m["module"] for m in coverage["axioms"]["modules"]] == names,
+            "sealed axiom evidence or export differs")
+    for name in KERNELS | ADVISORY:
+        step = by_name[name]
+        outputs = step["outputs"]
+        fresh = name in KERNELS
+        require(hex_id(outputs.get("binary_sha256")) and outputs.get("input") == ("fresh" if fresh else "export"),
+                f"qualified kernel identity differs: {name}")
+        if fresh:
+            require(isinstance(step.get("command"), list) and step["command"][-2:] == ["--fresh", "QedRoot"],
+                    "counted fresh kernel did not replay the complete root")
+        else:
+            require(outputs.get("export_sha256") == export and
+                    not {"checked_export_sha256", "left_out_unsafe", "left_out_partial", "left_out"} & outputs.keys(),
+                    "advisory kernel did not check the exact complete export")
+    expected = {(observer, target): (label, i) for observer, label in OBSERVERS.items()
+                for i, target in enumerate(names + ["QedRoot"])}
+    views = coverage["views"]
+    require(isinstance(views, list) and len(views) == len(expected), "sealed coverage view roster differs")
+    total = 0
+    for view in views:
+        require(set(view) == {"observer", "target", "mode", "step", "file"},
+                "sealed coverage view shape differs")
+        target = view["target"]
+        key = (view["observer"], target)
+        require(key in expected, "unselected or repeated sealed coverage view")
+        label, i = expected.pop(key)
+        observe = by_name[f"observe:registry-package:{label}"]
+        file = view["file"]
+        require(observe["outputs"].get("modules") == names and hex_id(observe["outputs"].get("binary_sha256")) and
+                view["mode"] == ("fresh" if target == "QedRoot" else "module") and
+                type(view["step"]) is int and view["step"] == observe["idx"] and
+                isinstance(file, dict) and set(file) == {"path", "bytes", "sha256"} and
+                file["path"] == f"registry-capture/evidence/{label}-{i}.json" and
+                type(file["bytes"]) is int and 0 < file["bytes"] <= MAX_VIEW and hex_id(file["sha256"]),
+                "sealed coverage file or observer identity differs")
+        total += file["bytes"]
+        require(total <= MAX_COVERAGE_VIEWS, "sealed coverage view aggregate exceeds bound")
+    archive = by_name["measure:registry-lake-archive-readback"]["outputs"]
+    require(hex_id(archive.get("binary_sha256")) and
+            archive.get("archive_readback_sha256") == sha(canonical(coverage["archive_readback"])),
+            "signed independent archive readback step differs")
+
+
 def qualify_evidence(fetch, toolchain, manifest_sha, transport_sha, verification, log_key, openssl):
     json_get = lambda p: decode(fetch(p, MAX_ATTESTATION))
     query = urlencode({"repository": REPO, "commit": BASE_REV, "subdirectory": SUBDIR,
@@ -295,22 +454,9 @@ def qualify_evidence(fetch, toolchain, manifest_sha, transport_sha, verification
                  admission["log_entry_sha256"], verification)
 
     image = env["images"]["verify"]
-    require(isinstance(image, str) and re.search(r"@sha256:[0-9a-f]{64}$", image),
-            "attested verifier image is not immutable")
     steps = att["steps"]
-    by_name = {step["name"]: step for step in steps}
-    require(0 < len(steps) <= 64 and len(by_name) == len(steps) and
-            all(s["verdict"] == "ok" for s in steps if s["counts"]) and
-            {name for name, s in by_name.items() if name.startswith("kernel:") and s["counts"]} == KERNELS and
-            {name for name, s in by_name.items() if name.startswith("kernel:") and not s["counts"]} == ADVISORY,
-            "counted kernel roster differs")
-    for name in KERNELS | {"build:registry-project", "check:modules", "export:project"}:
-        step = by_name[name]
-        require(step["counts"] is True and step["verdict"] == "ok" and step["exit_code"] == 0 and
-                step["sandbox"] == "job:gvisor-qed" and step["image"] == image, "isolated counted step differs")
+    by_name = qualified_steps(steps, att["claim"], image)
     capture = by_name["capture:registry-package"]
-    require(capture["counts"] is False and capture["verdict"] == "ok" and capture["exit_code"] == 0 and
-            capture["sandbox"] == "trusted" and capture["image"] == image, "trusted package capture differs")
     outputs = capture["outputs"]
     require(outputs["package_manifest_sha256"] == manifest_sha and outputs["lake_transport_sha256"] == transport_sha and
             outputs["coverage_sha256"] == admission["coverage_sha256"], "sealed package capture differs")
@@ -321,39 +467,30 @@ def qualify_evidence(fetch, toolchain, manifest_sha, transport_sha, verification
     by_path, olean = manifest_files(package, toolchain)
     require(package["build_key"] == admission["build_key"] and
             by_path["lake-manifest.json"]["sha256"] == subject["manifest_sha256"], "source lock or build key differs")
+    profile = descriptor(get_object("build_profile"), package["build"]["build_profile_sha256"])
+    require(profile == {"schema": "qed.registry-build-profile/v1", "recipe": "pure-lean-toml-offline-v1",
+                        "release": RELEASE, "verifier_image_sha256": pinned_image(image)},
+            "sealed build profile does not name the exact verifier image")
     build_outputs = by_name["build:registry-project"]["outputs"]
     require(build_outputs["registry_build_key"] == package["build_key"] and
             build_outputs["registry_source_tree_sha256"] == package["build"]["source_tree_sha256"] and
             build_outputs["registry_source_lock_sha256"] == subject["manifest_sha256"] and
+            hex_id(build_outputs.get("registry_closure_sha256")) and
             build_outputs["registry_override_sha256"] is None, "sealed build inputs differ")
     transport = descriptor(get_object("transport"), transport_sha)
     coverage_query = urlencode({"verification_id": verification, "attestation_sha256": admission["attestation_sha256"]})
+    require(type(outputs["coverage_bytes"]) is int and 0 < outputs["coverage_bytes"] <= MAX_COVERAGE,
+            "sealed coverage exceeds bound")
     coverage = descriptor(get_object("coverage?" + coverage_query), admission["coverage_sha256"], outputs["coverage_bytes"])
     require(coverage["schema"] == "qed.registry-package-coverage/v2" and
             coverage["package_manifest_sha256"] == manifest_sha and coverage["lake_transport_sha256"] == transport_sha and
             coverage["build_key"] == package["build_key"] and coverage["source_lock_sha256"] == subject["manifest_sha256"] and
             coverage["toolchain_manifest_sha256"] == toolchain and coverage["build_profile_sha256"] == package["build"]["build_profile_sha256"] and
             coverage["run_id"] == admission["run_id"] and coverage["image"] == image and
-            by_name["check:modules"]["outputs"]["root_imports"] == sorted(MODULES) and
-            coverage["root_olean_sha256"] == by_name["check:modules"]["outputs"]["root_olean_sha256"] and
-            coverage["root_olean_bytes"] == by_name["check:modules"]["outputs"]["root_olean_bytes"] and
-            coverage["preceding_step_sha256"] == [sha(canonical(s)) for s in steps[:steps.index(capture)]],
+            coverage["preceding_step_sha256"] == [sha(canonical(s)) for s in steps[:capture["idx"]]],
             "sealed coverage report differs")
-    expected_views = {(observer, name, "fresh" if name == "QedRoot" else "module")
-                      for observer in ("lean", "lean4lean") for name in MODULES | {"QedRoot"}}
-    require(len(coverage["views"]) == len(expected_views) and
-            {(v["observer"], v["target"], v["mode"]) for v in coverage["views"]} == expected_views and
-            all(hex_id(v["file"]["sha256"]) for v in coverage["views"]), "attested coverage roster differs")
-    archive_step = by_name["measure:registry-lake-archive-readback"]
-    readback = coverage["archive_readback"]
-    require(steps.index(archive_step) < steps.index(capture) and archive_step["counts"] is False and
-            archive_step["verdict"] == "ok" and archive_step["exit_code"] == 0 and
-            archive_step["sandbox"] == "job:gvisor-qed" and archive_step["image"] == image and
-            archive_step.get("signal") is None and
-            hex_id(archive_step["outputs"]["binary_sha256"]) and
-            sha(canonical(readback)) == archive_step["outputs"]["archive_readback_sha256"],
-            "signed independent archive readback step differs")
-    validate_archive_readback(readback, transport, by_path)
+    validate_coverage_profile(coverage, by_name)
+    validate_archive_readback(coverage["archive_readback"], transport, by_path)
     tools = descriptor(get_object("toolchain_manifest"), toolchain)
     require(tools["schema"] == "qed.lean-toolchain/v1" and tools["release"] == RELEASE and
             tools["platform"] == PLATFORM and tools["distribution_sha256"] == DISTRIBUTION,

@@ -9,9 +9,13 @@ credential, or submits a proof to QED.
 
 The qualification independently checks the sealed ordinary passing QED
 attestation, the exact log suffix ending at its covering signed head, the
-sealed package and transport digests, the attested coverage and independent archive readback roster, the
-toolchain descriptor and its installed executable and import-part bytes,
-and each archive's SHA-256. It checks all pinned source
+sealed package and transport digests, and the exact build image and toolchain
+profile. It checks both counted fresh kernels and all five advisory export
+readers, including the complete export digest, the recorded terminal Job and
+Pod readbacks, and the two import observers' signed view roster. It binds
+the independent archive readback to the sealed coverage, checks the toolchain
+descriptor and its installed executable and import-part bytes, and checks each
+archive's SHA-256. It checks all pinned source
 files against the package manifest.
 
 It then measures two clean client workspaces with separate private Lake caches:

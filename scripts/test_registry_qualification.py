@@ -117,8 +117,94 @@ class ContractTest(unittest.TestCase):
                                12, head, a, entry["entry_sha256"], "abcd")
 
 
+def isolated_step(name, idx, image, kind, counts, outputs=None):
+    readback = {
+        "schema": "qed.strict-dependency-job-readback/v1",
+        "submitted_job_spec_sha256": "1"*64, "admitted_job_spec_sha256": "1"*64,
+        "final_job_spec_sha256": "1"*64, "pod_spec_sha256": "2"*64,
+        "pod_labels_sha256": "2"*64, "job_uid_sha256": "3"*64,
+        "pod_uid_sha256": "4"*64, "terminal_status_sha256": "5"*64,
+        "image": image, "image_id": "docker-pullable://" + image,
+        "exit_code": 0, "signal": None,
+    }
+    timing = {"attempts": [{"job_elapsed_ms": 10, "job_exit_code": 0, "job_signal": None,
+                            "job_timed_out": False, "pod_timing": {"strict_dependency_readback": readback}}]}
+    return {"name": name, "idx": idx, "kind": kind, "command": ["fixture"],
+            "image": image, "counts": counts, "verdict": "ok", "exit_code": 0, "signal": None,
+            "sandbox": "job:gvisor-qed", "outputs": {"kubernetes_timing": timing, **(outputs or {})}}
+
+
 class EvidenceTest(unittest.TestCase):
     def test_full_exact_signed_admission(self):
+        self.qualify_fixture()
+
+    def test_missing_or_inconsistent_measured_evidence_is_refused(self):
+        def missing_readback(steps, coverage, claim):
+            step = next(s for s in steps if s["name"] == "observe:registry-package:lean4lean")
+            step["outputs"].pop("kubernetes_timing")
+
+        def advisory_fault(steps, coverage, claim):
+            next(s for s in steps if s["name"] == "kernel:nanoda-4.36")["verdict"] = "fault"
+
+        def wrong_export(steps, coverage, claim):
+            next(s for s in steps if s["name"] == "kernel:con-ron-4.36")["outputs"]["export_sha256"] = "f"*64
+
+        def incomplete_export(steps, coverage, claim):
+            next(s for s in steps if s["name"] == "kernel:lean-default-4.36")["outputs"]["left_out"] = 1
+
+        def observer_spelling(steps, coverage, claim):
+            coverage["views"][4]["observer"] = "lean4lean"
+
+        def wrong_view_step(steps, coverage, claim):
+            coverage["views"][0]["step"] -= 1
+
+        def wrong_observer_order(steps, coverage, claim):
+            left = next(i for i,s in enumerate(steps) if s["name"] == "observe:registry-package:lean")
+            right = next(i for i,s in enumerate(steps) if s["name"] == "kernel:con-ron-4.36")
+            steps[left], steps[right] = steps[right], steps[left]
+
+            for i, step in enumerate(steps):
+                step["idx"] = i
+            for view in coverage["views"]:
+                label = "lean4lean" if view["observer"] == "lean4_lean" else "lean"
+                view["step"] = next(s["idx"] for s in steps if s["name"] == f"observe:registry-package:{label}")
+
+        def incorrect_claim(steps, coverage, claim):
+            claim["kernels"].pop("kernel:nanoda-4.36")
+
+        def wrong_image(steps, coverage, claim):
+            step = next(s for s in steps if s["name"] == "build:registry-project")
+            step["outputs"]["kubernetes_timing"]["attempts"][0]["pod_timing"]["strict_dependency_readback"]["image_id"] = "sha256:" + "f"*64
+
+        def missing_binary_sha(steps, coverage, claim):
+            next(s for s in steps if s["name"] == "kernel:lean4lean-4.33.1")["outputs"].pop("binary_sha256")
+
+        def incomplete_terminal_readback(steps, coverage, claim):
+            step = next(s for s in steps if s["name"] == "measure:registry-lake-file-hashes")
+            step["outputs"]["kubernetes_timing"]["attempts"][0]["job_timed_out"] = None
+
+        def missing_early_attempt(steps, coverage, claim):
+            step = next(s for s in steps if s["name"] == "kernel:lean-4.33.1")
+            step["outputs"]["kubernetes_timing"]["attempts"].insert(0, {"job_elapsed_ms": 7})
+
+        def wrong_view_path(steps, coverage, claim):
+            coverage["views"][0]["file"]["path"] = "registry-capture/evidence/lean-1.json"
+
+        def wrong_observer_modules(steps, coverage, claim):
+            step = next(s for s in steps if s["name"] == "observe:registry-package:lean")
+            step["outputs"]["modules"] = ["QedRegistryBase"]
+
+        def mismatched_axioms(steps, coverage, claim):
+            coverage["axioms"]["export_sha256"] = "6"*64
+
+        for change in (missing_readback, advisory_fault, wrong_export, incomplete_export,
+                       observer_spelling, wrong_view_step, wrong_observer_order, incorrect_claim,
+                       wrong_image, missing_binary_sha, incomplete_terminal_readback, missing_early_attempt,
+                       wrong_view_path, wrong_observer_modules, mismatched_axioms):
+            with self.subTest(change=change.__name__), self.assertRaises(q.QualificationError):
+                self.qualify_fixture(change)
+
+    def qualify_fixture(self, change=None):
         import base64
         openssl = shutil.which("openssl")
         self.assertIsNotNone(openssl)
@@ -126,10 +212,12 @@ class EvidenceTest(unittest.TestCase):
                      "platform": q.PLATFORM, "distribution_sha256": q.DISTRIBUTION,
                      "lean_sha256": "a"*64, "lake_sha256": "b"*64, "modules": []}
         tc = q.sha(q.canonical(toolchain))
+        build_profile = {"schema":"qed.registry-build-profile/v1", "recipe":"pure-lean-toml-offline-v1",
+                         "verifier_image_sha256":"a"*64, "release":q.RELEASE}
         build = {"schema": "qed.package-build/v2", "repository": q.REPO, "commit": q.BASE_REV,
                  "subdirectory": q.SUBDIR, "package": q.PACKAGE, "toolchain_manifest_sha256": tc,
                  "platform": q.PLATFORM, "dependency_edges": [], "declared_inputs": [],
-                 "source_tree_sha256": "d"*64, "build_profile_sha256": "e"*64}
+                 "source_tree_sha256": "d"*64, "build_profile_sha256": q.sha(q.canonical(build_profile))}
         names = sorted(q.MODULES)
         files = [{"path": "lake-manifest.json", "role": "source", "sha256": "a"*64, "size": 16}]
         modules = []
@@ -152,15 +240,39 @@ class EvidenceTest(unittest.TestCase):
                      "archives": [{"input_hash":str(i)*16, "lake_hash":str(i+4)*16,
                                    "sha256":"c"*64, "bytes":7} for i in range(1, 4)]}
         td = q.sha(q.canonical(transport))
-        image = "ghcr.io/example/verify@sha256:" + "a"*64
-        steps = [{"name": name, "image":image, "counts": name not in q.ADVISORY, "verdict": "ok",
-                  "exit_code": 0, "sandbox": "job:gvisor-qed", "outputs": {}}
-                 for name in sorted(q.KERNELS | q.ADVISORY | {"build:registry-project", "check:modules", "export:project"})]
-        next(step for step in steps if step["name"] == "build:registry-project")["outputs"] = {
-            "registry_build_key": manifest["build_key"], "registry_source_tree_sha256": build["source_tree_sha256"],
-            "registry_source_lock_sha256": "a"*64, "registry_override_sha256": None}
-        next(step for step in steps if step["name"] == "check:modules")["outputs"] = {
-            "root_imports": names, "root_olean_sha256": "e"*64, "root_olean_bytes": 7}
+        image = "ghcr.io/stubbi/qed-verify@sha256:" + "a"*64
+        export_digest = "7"*64
+        steps = [
+            isolated_step("build:registry-project", 0, image, "build", True, {
+                "registry_build_key": manifest["build_key"], "registry_source_tree_sha256": build["source_tree_sha256"],
+                "registry_source_lock_sha256": "a"*64, "registry_override_sha256": None,
+                "registry_closure_sha256": "4"*64}),
+            isolated_step("check:modules", 1, image, "analyze", True, {
+                "root_imports": names, "root_olean_sha256": "e"*64, "root_olean_bytes": 7}),
+            isolated_step("export:project", 2, image, "export", True),
+            {"name": "analyze", "idx": 3, "kind": "analyze", "image": image, "sandbox": "trusted",
+             "counts": True, "verdict": "ok", "exit_code": 0, "signal": None,
+             "outputs": {"project_export_sha256": export_digest}},
+        ]
+        for name in sorted(q.KERNELS | q.ADVISORY):
+            fresh = name in q.KERNELS
+            outputs = {"binary_sha256": "8"*64, "input": "fresh" if fresh else "export"}
+            if not fresh:
+                outputs["export_sha256"] = export_digest
+            step = isolated_step(name, len(steps), image, "kernel", fresh, outputs)
+            if fresh:
+                step["command"] += ["--fresh", "QedRoot"]
+            steps.append(step)
+        views = []
+        for observer, label in (("lean", "lean"), ("lean4_lean", "lean4lean")):
+            idx = len(steps)
+            steps.append(isolated_step(f"observe:registry-package:{label}", idx, image, "analyze", False,
+                                       {"binary_sha256":"8"*64, "modules":names}))
+            for i, name in enumerate(names + ["QedRoot"]):
+                views.append({"observer":observer, "target":name, "mode":"fresh" if name == "QedRoot" else "module",
+                              "step":idx, "file":{"sha256":"a"*64, "bytes":9,
+                                                 "path":f"registry-capture/evidence/{label}-{i}.json"}})
+        steps.append(isolated_step("measure:registry-lake-file-hashes", len(steps), image, "analyze", False))
         by_path = {row["path"]: row for row in files}
         readback = {"schema":"qed.lake-archive-readback/v1", "records":[]}
         for name, archive in zip(names, transport["archives"]):
@@ -177,25 +289,29 @@ class EvidenceTest(unittest.TestCase):
         broken["records"][0]["files"][0]["sha256"] = "f"*64
         with self.assertRaises(q.QualificationError):
             q.validate_archive_readback(broken, transport, by_path)
-        steps.append({"name":"measure:registry-lake-archive-readback","counts":False,"verdict":"ok",
-                      "exit_code":0,"sandbox":"job:gvisor-qed","image":image,
-                      "outputs":{"binary_sha256":"a"*64,"archive_readback_sha256":q.sha(q.canonical(readback))}})
+        steps.append(isolated_step("measure:registry-lake-archive-readback", len(steps), image, "analyze", False,
+                     {"binary_sha256": "9"*64, "archive_readback_sha256":q.sha(q.canonical(readback))}))
         coverage = {"schema":"qed.registry-package-coverage/v2", "image":image, "archive_readback":readback,
                     "root_olean_sha256": "e"*64, "root_olean_bytes": 7, "package_manifest_sha256":md,
                     "lake_transport_sha256":td, "build_key":manifest["build_key"], "source_lock_sha256":"a"*64,
                     "toolchain_manifest_sha256":tc, "build_profile_sha256":build["build_profile_sha256"], "run_id":"run",
-                    "preceding_step_sha256":[q.sha(q.canonical(step)) for step in steps],
-                    "views":[{"observer":o,"target":m,"mode":"fresh" if m == "QedRoot" else "module",
-                              "file":{"sha256":"a"*64}}
-                             for o in ("lean","lean4lean") for m in names+["QedRoot"]]}
+                    "axioms":{"export_sha256":export_digest, "modules":[{"module":name,"declarations":[]} for name in names]},
+                    "views":views}
+        claim = {"result":"pass","conditional":False,"kernels":{name:"ok" for name in q.KERNELS | q.ADVISORY}}
+        if change:
+            change(steps, coverage, claim)
+        coverage["preceding_step_sha256"] = [q.sha(q.canonical(step)) for step in steps]
         coverage_raw = q.canonical(coverage)
         cd = q.sha(coverage_raw)
-        steps.append({"name":"capture:registry-package","image":image,"counts":False,"verdict":"ok","exit_code":0,"sandbox":"trusted",
+        steps.append({"name":"capture:registry-package","idx":len(steps),"kind":"analyze","image":image,
+                      "counts":False,"verdict":"ok","exit_code":0,"signal":None,"sandbox":"trusted",
                       "outputs":{"package_manifest_sha256":md,"lake_transport_sha256":td,
                                  "coverage_sha256":cd,"coverage_bytes":len(coverage_raw)}})
+        steps.append({"name":"seal","idx":len(steps),"kind":"seal","image":image,"counts":True,
+                      "verdict":"ok","exit_code":0,"signal":None,"sandbox":"trusted","outputs":{}})
         att = {"schema":"qed.attestation/v3","steps":steps,
                "run":{"run_id":"run","runner":"qed","operated_by":"qed","finished_at":"2026-12-09T00:00:00Z"},
-               "claim":{"result":"pass","conditional":False},
+               "claim":claim,
                "subject":{"kind":"project","repo":"https://"+q.REPO,"commit":q.BASE_REV,"path":q.SUBDIR,
                           "toolchain_file":q.RELEASE,"manifest_sha256":"a"*64},
                "environment":{"toolchain":q.RELEASE,"lean_githash":q.LEAN_REV,"packages":{},
@@ -225,7 +341,7 @@ class EvidenceTest(unittest.TestCase):
                      "finished_at":att["run"]["finished_at"]}
         root = f"/api/v1/packages/{md}/{td}"
         objects = {root+"/objects/manifest":q.canonical(manifest), root+"/objects/transport":q.canonical(transport),
-                   root+"/objects/toolchain_manifest":q.canonical(toolchain), root+"/objects/coverage":coverage_raw,
+                   root+"/objects/toolchain_manifest":q.canonical(toolchain), root+"/objects/build_profile":q.canonical(build_profile), root+"/objects/coverage":coverage_raw,
                    f"{root}/lake/revisions/{q.PACKAGE}/{q.BASE_REV}.jsonl":mapping}
         def fetch(path, cap):
             route = path.split("?")[0]
@@ -237,6 +353,8 @@ class EvidenceTest(unittest.TestCase):
                 return q.canonical({"entries":[entry]})
             return objects[route]
         verified = q.qualify_evidence(fetch, tc, md, td, vid, public.hex(), openssl)
+        if change:
+            return
         self.assertEqual(verified[0], admission)
         self.assertEqual(len(verified[-1]), 3)
         objects[root+"/objects/transport"] = b"{}"
