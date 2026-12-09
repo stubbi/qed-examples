@@ -330,6 +330,33 @@ def validate_coordinates(coords):
     return coords
 
 
+def check_ordinary_step(step, kind, sandbox, image):
+    require(
+        step is not None
+        and step.get("kind") == kind
+        and step["counts"] is True
+        and step["verdict"] == "ok"
+        and step.get("sandbox") == sandbox
+        and step.get("image") == image
+        and type(step.get("exit_code")) is int
+        and step["exit_code"] == 0
+        and step.get("signal") is None,
+        "counted ordinary step identity differs",
+    )
+
+
+def check_root_command(step, roster):
+    command = step.get("command")
+    require(
+        isinstance(command, list)
+        and len(command) == len(roster) + 3
+        and isinstance(command[0], str)
+        and command[0].endswith("/qed-modcheck")
+        and command[1:] == ["--root", "/work/root/QedRoot.olean", *roster],
+        "counted replay root command differs",
+    )
+
+
 def qualify_graph_package(
     fetch, fixture, coordinate, toolchain, profile, log_key, openssl, prior
 ):
@@ -345,12 +372,13 @@ def qualify_graph_package(
             fixture, admission, manifest, coverage, outputs, prior_admissions
         )
         source = by_name["fetch:source"]
+        image = by_name["build:registry-project"]["image"]
+        check_ordinary_step(source, "fetch", "job:gvisor-qed", image)
+        check_ordinary_step(by_name["seal"], "seal", "trusted", image)
+        check_root_command(by_name["check:modules"], replay_roster(fixture))
         source_outputs = source["outputs"]
         require(
-            source["kind"] == "fetch"
-            and source["counts"] is True
-            and source["verdict"] == "ok"
-            and source_outputs["commit"] == fixture.revision
+            source_outputs["commit"] == fixture.revision
             and source_outputs["path"] == fixture.directory
             and source_outputs["lean_toolchain"] == q.RELEASE
             and source_outputs["manifest_sha256"] == coverage["source_lock_sha256"],

@@ -443,8 +443,13 @@ class LineageContract(unittest.TestCase):
         coverage["root_olean_bytes"] = len(root_data)
         coverage["root_olean_sha256"] = q.sha(root_data)
         coverage["dependent"]["roots"][-1]["olean_sha256"] = q.sha(root_data)
+        image = "ghcr.io/stubbi/qed-verify@sha256:" + "a" * 64
         fetch_step = {
             "kind": "fetch",
+            "image": image,
+            "sandbox": "job:gvisor-qed",
+            "exit_code": 0,
+            "signal": None,
             "counts": True,
             "verdict": "ok",
             "outputs": {
@@ -478,7 +483,23 @@ class LineageContract(unittest.TestCase):
                 kw["replay_modules"], set((*BASE.own_modules, *MID.own_modules))
             )
             kw["lineage_check"](
-                parent, manifest, coverage, outputs, {"fetch:source": fetch_step}
+                parent,
+                manifest,
+                coverage,
+                outputs,
+                {
+                    "fetch:source": fetch_step,
+                    "build:registry-project": {"image": image},
+                    "check:modules": {
+                        "command": [
+                            "/opt/qed/qed-modcheck",
+                            "--root",
+                            "/work/root/QedRoot.olean",
+                            *sorted((*BASE.own_modules, *MID.own_modules)),
+                        ]
+                    },
+                    "seal": {**fetch_step, "kind": "seal", "sandbox": "trusted"},
+                },
             )
             return parent, path, {}, source, {}, (), {}, coverage, manifest
 
@@ -590,6 +611,12 @@ class LineageContract(unittest.TestCase):
                 "outputs": outputs,
                 "counts": counts,
                 "verdict": verdict,
+                "sandbox": "trusted"
+                if name in ("analyze", "seal")
+                else "job:gvisor-qed",
+                "image": image,
+                "exit_code": 0,
+                "signal": None,
                 "command": command or [],
             }
 
@@ -652,6 +679,12 @@ class LineageContract(unittest.TestCase):
                 step("seal", "seal", {}),
             ]
         )
+        steps[2]["command"] = [
+            "/opt/qed/qed-modcheck",
+            "--root",
+            "/work/root/QedRoot.olean",
+            *steps[2]["outputs"]["root_imports"],
+        ]
         for i, s in enumerate(steps):
             s["idx"] = i
         with patch.object(q, "check_isolated_step") as isolated:
@@ -669,6 +702,10 @@ class LineageContract(unittest.TestCase):
                 "missing-root",
                 "late-child",
                 "bad-kernel",
+                "wrong-analyzer-sandbox",
+                "wrong-source-image",
+                "wrong-seal-exit",
+                "wrong-root-argv",
             ):
                 bad, bad_prior, bad_claim = copy.deepcopy((steps, prior, claim))
                 if name == "different-child":
@@ -685,6 +722,14 @@ class LineageContract(unittest.TestCase):
                     bad[2]["outputs"]["root_imports"].remove("QedRegistryAltUnused")
                 elif name == "late-child":
                     bad_prior[MID.package]["signed_head_seq"] = 20
+                elif name == "wrong-analyzer-sandbox":
+                    bad[4]["sandbox"] = "other"
+                elif name == "wrong-source-image":
+                    bad[0]["image"] = "other"
+                elif name == "wrong-seal-exit":
+                    bad[-1]["exit_code"] = 3
+                elif name == "wrong-root-argv":
+                    bad[2]["command"].remove("QedRegistryAltUnused")
                 else:
                     bad_claim["kernels"].pop(next(iter(q.KERNELS)))
                 with self.subTest(name=name), self.assertRaises(QualificationError):

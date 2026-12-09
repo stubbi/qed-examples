@@ -2,7 +2,11 @@
 
 import re
 
-from registry_graph_evidence import expected_final_lineage
+from registry_graph_evidence import (
+    expected_final_lineage,
+    check_ordinary_step,
+    check_root_command,
+)
 from registry_graph_trial import FIXTURES, FINAL_REV
 from registry_qualification import REPO, LEAN_REV, hex_id, require
 
@@ -54,19 +58,12 @@ def validate_final_steps(steps, claim, image, lock, prior, profile, parent_seq):
             "required Final step differs",
         )
         q.check_isolated_step(s, image)
-    for n, kind in (
-        ("fetch:source", "fetch"),
-        ("analyze", "analyze"),
-        ("seal", "seal"),
+    for n, kind, sandbox in (
+        ("fetch:source", "fetch", "job:gvisor-qed"),
+        ("analyze", "analyze", "trusted"),
+        ("seal", "seal", "trusted"),
     ):
-        s = by_name.get(n)
-        require(
-            s is not None
-            and s.get("kind") == kind
-            and s["counts"] is True
-            and s["verdict"] == "ok",
-            "required Final ordinary step differs",
-        )
+        check_ordinary_step(by_name.get(n), kind, sandbox, image)
     source = by_name["fetch:source"]["outputs"]
     require(
         source["commit"] == FINAL_REV
@@ -96,6 +93,7 @@ def validate_final_steps(steps, claim, image, lock, prior, profile, parent_seq):
     )
     # Count every selected ordinary module, even the deliberate unused module.
     roster = sorted([m for f in FIXTURES for m in f.own_modules] + ["QedRegistryFinal"])
+    check_root_command(by_name["check:modules"], roster)
     check = by_name["check:modules"]["outputs"]
     require(
         check["root_imports"] == roster
