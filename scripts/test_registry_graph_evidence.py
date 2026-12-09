@@ -252,11 +252,13 @@ class LineageContract(unittest.TestCase):
             ],
         }
         imported_region = {
+            "bytes": 9,
             "root_index": 2,
             "path": "QedRegistryBase.olean",
             "part": "olean",
         }
         own_region = {
+            "bytes": 7,
             "root_index": 1,
             "path": "QedRegistryClient.olean",
             "part": "olean",
@@ -298,11 +300,28 @@ class LineageContract(unittest.TestCase):
             ],
             "target_loaded_oleans": [own_region],
         }
-        manifest = {"modules": [local]}
+        child["files"] = [
+            {
+                "path": child["modules"][0]["parts"][0]["path"],
+                "size": 9,
+                "sha256": "a" * 64,
+            }
+        ]
+        manifest = {
+            "modules": [local],
+            "files": [
+                {"path": local["parts"][0]["path"], "size": 7, "sha256": "b" * 64}
+            ],
+        }
         prior = {BASE.package: (base_admission(), child)}
         self.assertTrue(
             validate_normalized_view(view, local, MID, manifest, {"modules": []}, prior)
         )
+        bad = copy.deepcopy(view)
+        bad["modules"][0]["oleans"][0]["bytes"] = 10
+        bad["parts"][1]["region"]["bytes"] = 10
+        with self.assertRaises(QualificationError):
+            validate_normalized_view(bad, local, MID, manifest, {"modules": []}, prior)
         for field in (
             "roots",
             "effective_search_order",
@@ -492,7 +511,7 @@ class LineageContract(unittest.TestCase):
                     "build:registry-project": {"image": image},
                     "check:modules": {
                         "command": [
-                            "/opt/qed/qed-modcheck",
+                            "/opt/qed-export/v4.33.1/bin/qed-modcheck",
                             "--root",
                             "/work/root/QedRoot.olean",
                             *sorted((*BASE.own_modules, *MID.own_modules)),
@@ -680,7 +699,7 @@ class LineageContract(unittest.TestCase):
             ]
         )
         steps[2]["command"] = [
-            "/opt/qed/qed-modcheck",
+            "/opt/qed-export/v4.33.1/bin/qed-modcheck",
             "--root",
             "/work/root/QedRoot.olean",
             *steps[2]["outputs"]["root_imports"],
@@ -706,6 +725,7 @@ class LineageContract(unittest.TestCase):
                 "wrong-source-image",
                 "wrong-seal-exit",
                 "wrong-root-argv",
+                "wrong-root-binary",
             ):
                 bad, bad_prior, bad_claim = copy.deepcopy((steps, prior, claim))
                 if name == "different-child":
@@ -730,6 +750,8 @@ class LineageContract(unittest.TestCase):
                     bad[-1]["exit_code"] = 3
                 elif name == "wrong-root-argv":
                     bad[2]["command"].remove("QedRegistryAltUnused")
+                elif name == "wrong-root-binary":
+                    bad[2]["command"][0] = "/opt/other/qed-modcheck"
                 else:
                     bad_claim["kernels"].pop(next(iter(q.KERNELS)))
                 with self.subTest(name=name), self.assertRaises(QualificationError):

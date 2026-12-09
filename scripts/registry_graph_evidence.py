@@ -174,7 +174,8 @@ def validate_normalized_view(view, module, fixture, manifest, tools, prior):
         and view.get("roots") == roots
         and view.get("toolchain_root_index") == 0
         and view.get("effective_search_order") == [*range(len(roots)), 0]
-        and view.get("trust_level") == 0
+        and type(view.get("trust_level")) is int
+        and view["trust_level"] == 0
         and view.get("ordinary_names_disjoint") is True
         and view.get("ordinary_selected_constants_match") is True,
         "normalized ordinary view identity differs",
@@ -194,12 +195,16 @@ def validate_normalized_view(view, module, fixture, manifest, tools, prior):
         "duplicate normalized view identity",
     )
 
+    packages = {a["manifest_sha256"]: p for a, p in prior.values()}
+
     def part(region, name, expected):
         index, path = region["root_index"], region["path"]
         suffix = PART_NAMES.get(expected["kind"])
         row = regions.get((index, path))
         require(
-            type(index) is int
+            type(region.get("bytes")) is int
+            and 0 < region["bytes"] <= 32 << 20
+            and type(index) is int
             and 0 <= index < len(roots)
             and suffix is not None
             and region["part"] == suffix
@@ -209,6 +214,18 @@ def validate_normalized_view(view, module, fixture, manifest, tools, prior):
             and row["sha256"] == expected["sha256"],
             "normalized import region or part SHA differs",
         )
+        if index != 0:
+            package = (
+                manifest if index == 1 else packages[roots[index]["manifest_sha256"]]
+            )
+            file_path = ".lake/build/lib/lean/" + path
+            files = [f for f in package["files"] if f["path"] == file_path]
+            require(
+                len(files) == 1
+                and files[0]["size"] == region["bytes"]
+                and files[0]["sha256"] == expected["sha256"],
+                "normalized package part length differs",
+            )
 
     target = view["target_loaded_oleans"]
     require(
@@ -224,7 +241,6 @@ def validate_normalized_view(view, module, fixture, manifest, tools, prior):
         len(direct) == len(module["imports"]),
         "normalized ordered direct import count differs",
     )
-    packages = {a["manifest_sha256"]: p for a, p in prior.values()}
     for observed, edge in zip(direct, module["imports"]):
         name, origin = edge["module"], edge["origin"]
         flags = [observed[k] for k in ("import_all", "is_exported", "is_meta")]
@@ -351,7 +367,7 @@ def check_root_command(step, roster):
         isinstance(command, list)
         and len(command) == len(roster) + 3
         and isinstance(command[0], str)
-        and command[0].endswith("/qed-modcheck")
+        and command[0] == "/opt/qed-export/v4.33.1/bin/qed-modcheck"
         and command[1:] == ["--root", "/work/root/QedRoot.olean", *roster],
         "counted replay root command differs",
     )
