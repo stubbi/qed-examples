@@ -19,6 +19,10 @@ on:
         description: Exact Base, Alt and Mid manifest, transport and verification coordinates
         required: true
         type: string
+      final_verification:
+        description: Exact publicly verified Final run UUID
+        required: true
+        type: string
       log_key_hex:
         description: Independently pinned 32-byte raw Ed25519 public key, in hex
         required: true
@@ -63,13 +67,14 @@ jobs:
           TC: ${{ inputs.toolchain_manifest }}
           PROFILE: ${{ inputs.build_profile }}
           COORDINATES: ${{ inputs.coordinates_json }}
+          FINAL_VERIFICATION: ${{ inputs.final_verification }}
           PUBLIC_KEY: ${{ inputs.log_key_hex }}
         shell: bash
         run: |
           set -euo pipefail
           python3 scripts/registry_graph_qualification.py \
             --toolchain-manifest "$TC" --build-profile "$PROFILE" --coordinates-json "$COORDINATES" \
-            --log-key-hex "$PUBLIC_KEY" \
+            --final-verification "$FINAL_VERIFICATION" --log-key-hex "$PUBLIC_KEY" \
             --lean-root "$RUNNER_TEMP/lean-4.33.1" --repo "$GITHUB_WORKSPACE" \
             --report "$RUNNER_TEMP/registry-graph-qualification.json"
       - if: github.event_name == 'workflow_dispatch'

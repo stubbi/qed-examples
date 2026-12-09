@@ -1,6 +1,6 @@
 """Independent evidence gate for the reviewed Base, Alt and Mid admissions."""
 
-from registry_graph_trial import BASE, MID, FIXTURES
+from registry_graph_trial import BASE, ALT, MID, FIXTURES
 from registry_qualification import REPO, LEAN_REV, hex_id, require
 import re
 
@@ -19,41 +19,49 @@ COORDINATES = (
 )
 
 
-def expected_lineage(fixture, prior):
-    """Select exact earlier independently qualified admissions, never a source alias."""
-    require(fixture in FIXTURES, "unreviewed fixture")
-    if fixture != MID:
-        return []
+def selected_row(fixture, prior, *, inherited=False):
+    """Construct only an exact previously qualified child coordinate."""
     require(
-        BASE.package in prior,
-        "dependent package lacks independently verified Base admission",
+        fixture in FIXTURES and fixture.package in prior,
+        "missing independently checked child",
     )
-    child = prior[BASE.package]
+    child = prior[fixture.package]
     require(
         all(
             hex_id(child[k])
             for k in COORDINATES
             if k not in ("verification_id", "log_entry_seq", "signed_head_seq")
         )
+        and isinstance(child["verification_id"], str)
         and re.fullmatch(
             r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", child["verification_id"]
         )
-        is not None
         and type(child["log_entry_seq"]) is int
         and type(child["signed_head_seq"]) is int
         and 0 < child["log_entry_seq"] <= child["signed_head_seq"],
         "invalid exact child admission",
     )
     pin = {
-        "name": BASE.package,
+        "name": fixture.package,
         "scope": "",
         "repository": REPO,
-        "commit": BASE.revision,
-        "subdirectory": BASE.directory,
-        "input_revision": BASE.revision,
-        "inherited": False,
+        "commit": fixture.revision,
+        "subdirectory": fixture.directory,
+        "input_revision": fixture.revision,
+        "inherited": inherited,
     }
-    return [{"pin": pin, **{k: child[k] for k in COORDINATES}}]
+    return {"pin": pin, **{k: child[k] for k in COORDINATES}}
+
+
+def expected_lineage(fixture, prior):
+    """Select exact earlier independently qualified admissions, never a source alias."""
+    require(fixture in FIXTURES, "unreviewed fixture")
+    return [selected_row(BASE, prior)] if fixture == MID else []
+
+
+def expected_final_lineage(prior):
+    """Final's stock lock lists Alt, Mid and inherited Base, in that order."""
+    return [selected_row(f, prior, inherited=f == BASE) for f in (ALT, MID, BASE)]
 
 
 def expected_edges(fixture, prior):
@@ -99,7 +107,7 @@ def validate_lineage(fixture, admission, manifest, coverage, outputs, prior):
     child = selected[0]
     require(
         prior[BASE.package]["build_profile_sha256"] == admission["build_profile_sha256"]
-        and child["log_entry_seq"] < admission["log_entry_seq"]
+        and child["signed_head_seq"] < admission["log_entry_seq"]
         and hex_id(outputs.get("registry_override_sha256"))
         and outputs.get("registry_dependencies") == selected
         and outputs.get("registry_dependency")

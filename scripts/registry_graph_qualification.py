@@ -16,7 +16,14 @@ from registry_graph_evidence import (
     recheck_exact_current,
     validate_coordinates,
 )
-from registry_graph_trial import FIXTURES, FINAL_REV, measure_graph
+from registry_final_worker import qualify_final_worker
+from registry_graph_trial import (
+    FIXTURES,
+    FINAL_REV,
+    git_env,
+    measure_graph,
+    validate_final_lock,
+)
 
 
 def main():
@@ -28,6 +35,7 @@ def main():
         required=True,
         help="Exact three public admission coordinates",
     )
+    parser.add_argument("--final-verification", required=True)
     parser.add_argument("--log-key-hex", required=True)
     parser.add_argument("--lean-root", required=True, type=Path)
     parser.add_argument("--repo", required=True, type=Path)
@@ -68,6 +76,23 @@ def main():
         tools = toolchain
         prior[fixture.package] = (admission, manifest)
         deliveries.append(delivery)
+    final_lock = subprocess.check_output(
+        ["git", "show", f"{FINAL_REV}:registry-final/lake-manifest.json"],
+        cwd=args.repo,
+        env=git_env(),
+        timeout=15,
+    )
+    q.require(len(final_lock) <= 1 << 20, "Final source lock exceeds bound")
+    validate_final_lock(q.decode(final_lock))
+    final = qualify_final_worker(
+        q.https_get,
+        args.final_verification,
+        q.sha(final_lock),
+        args.build_profile,
+        args.log_key_hex,
+        openssl,
+        prior,
+    )
     evidence_seconds = time.monotonic() - start
 
     start = time.monotonic()
@@ -85,6 +110,7 @@ def main():
         {
             "schema": "qed.registry-graph-external-qualification/v1",
             "client": FINAL_REV,
+            "final_worker": final,
             "toolchain_manifest_sha256": args.toolchain_manifest,
             "build_profile_sha256": args.build_profile,
             "admissions": {f.package: prior[f.package][0] for f in FIXTURES},

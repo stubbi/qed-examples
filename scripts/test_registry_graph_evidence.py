@@ -12,7 +12,9 @@ from registry_graph_evidence import (
     validate_coordinates,
     qualify_graph_package,
     recheck_exact_current,
+    expected_final_lineage,
 )
+from registry_final_worker import validate_final_steps
 import registry_qualification as q
 
 
@@ -544,6 +546,151 @@ class LineageContract(unittest.TestCase):
         )
         with self.assertRaises(QualificationError):
             recheck_exact_current(fetch, "a" * 64, "8" * 64, prior)
+
+    def test_child_covering_head_must_precede_parent_seal(self):
+        for late in (20, 21):
+            parent, manifest, coverage, outputs, prior = dependent()
+            prior[BASE.package]["signed_head_seq"] = late
+            coverage["dependent"]["dependencies"][0]["signed_head_seq"] = late
+            outputs["registry_dependencies"][0]["signed_head_seq"] = late
+            outputs["registry_dependency"]["signed_head_seq"] = late
+            with self.subTest(late=late), self.assertRaises(QualificationError):
+                validate_lineage(MID, parent, manifest, coverage, outputs, prior)
+
+    def test_final_roster_and_same_artifact_worker_gate(self):
+        prior = {
+            f.package: dict(
+                base_admission(), log_entry_seq=10 + i, signed_head_seq=14 + i
+            )
+            for i, f in enumerate((BASE, ALT, MID))
+        }
+        expected = expected_final_lineage(prior)
+        self.assertEqual(
+            [v["pin"]["name"] for v in expected],
+            [ALT.package, MID.package, BASE.package],
+        )
+        self.assertEqual(
+            [v["pin"]["inherited"] for v in expected], [False, False, True]
+        )
+        export, lock, image = (
+            "a" * 64,
+            "b" * 64,
+            "ghcr.io/stubbi/qed-verify@sha256:" + "c" * 64,
+        )
+        claim = {
+            "kernels": {name: "ok" for name in q.KERNELS | q.ADVISORY},
+            "axioms": ["propext"],
+            "conditional": False,
+        }
+
+        def step(name, kind, outputs, counts=True, verdict="ok", command=None):
+            return {
+                "name": name,
+                "kind": kind,
+                "outputs": outputs,
+                "counts": counts,
+                "verdict": verdict,
+                "command": command or [],
+            }
+
+        steps = [
+            step(
+                "fetch:source",
+                "fetch",
+                {
+                    "commit": "dcad7ca1ba2bf2946a792004647a8764b60bfef1",
+                    "path": "registry-final",
+                    "lean_toolchain": q.RELEASE,
+                    "manifest_sha256": lock,
+                },
+            ),
+            step(
+                "build:registry-project",
+                "build",
+                {
+                    "registry_dependencies": copy.deepcopy(expected),
+                    "registry_dependency": None,
+                    "registry_build_key": "d" * 64,
+                    "registry_source_tree_sha256": "e" * 64,
+                    "registry_source_lock_sha256": lock,
+                    "registry_closure_sha256": "f" * 64,
+                    "registry_override_sha256": "1" * 64,
+                },
+            ),
+            step(
+                "check:modules",
+                "analyze",
+                {
+                    "root_imports": sorted(
+                        [m for f in (BASE, ALT, MID) for m in f.own_modules]
+                        + ["QedRegistryFinal"]
+                    ),
+                    "root_olean_sha256": "2" * 64,
+                    "root_olean_bytes": 25,
+                },
+            ),
+            step("export:project", "export", {}),
+            step("analyze", "analyze", {"project_export_sha256": export}),
+        ]
+        for name in sorted(q.KERNELS | q.ADVISORY):
+            steps.append(
+                step(
+                    name,
+                    "kernel",
+                    {
+                        "binary_sha256": "3" * 64,
+                        "input": "fresh" if name in q.KERNELS else "export",
+                        "export_sha256": export,
+                    },
+                    name in q.KERNELS,
+                    command=["--fresh", "QedRoot"] if name in q.KERNELS else [],
+                )
+            )
+        steps.extend(
+            [
+                step("capture:registry-package", "analyze", {}, False, "fault"),
+                step("seal", "seal", {}),
+            ]
+        )
+        for i, s in enumerate(steps):
+            s["idx"] = i
+        with patch.object(q, "check_isolated_step") as isolated:
+            self.assertEqual(
+                validate_final_steps(steps, claim, image, lock, prior, "8" * 64, 20)[
+                    "status"
+                ],
+                "same_artifacts_full_replay",
+            )
+            self.assertEqual(isolated.call_count, 10)
+            for name in (
+                "different-child",
+                "inherited",
+                "fallback",
+                "missing-root",
+                "late-child",
+                "bad-kernel",
+            ):
+                bad, bad_prior, bad_claim = copy.deepcopy((steps, prior, claim))
+                if name == "different-child":
+                    bad[1]["outputs"]["registry_dependencies"][0]["manifest_sha256"] = (
+                        "4" * 64
+                    )
+                elif name == "inherited":
+                    bad[1]["outputs"]["registry_dependencies"][-1]["pin"][
+                        "inherited"
+                    ] = False
+                elif name == "fallback":
+                    bad[1]["name"] = "build:project"
+                elif name == "missing-root":
+                    bad[2]["outputs"]["root_imports"].remove("QedRegistryAltUnused")
+                elif name == "late-child":
+                    bad_prior[MID.package]["signed_head_seq"] = 20
+                else:
+                    bad_claim["kernels"].pop(next(iter(q.KERNELS)))
+                with self.subTest(name=name), self.assertRaises(QualificationError):
+                    validate_final_steps(
+                        bad, bad_claim, image, lock, bad_prior, "8" * 64, 20
+                    )
 
 
 if __name__ == "__main__":
