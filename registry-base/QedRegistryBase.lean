@@ -1,2 +1,2 @@
-import QedRegistryBase.Scalar
-import QedRegistryBase.ListSum
+import QedRegistryScalar
+import QedRegistryListSum
