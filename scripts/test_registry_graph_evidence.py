@@ -2,7 +2,7 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from registry_graph_trial import BASE, ALT, MID
+from registry_graph_trial import BASE, ALT, MID, FINAL_REV, ORIGINAL_FINAL_REV
 from registry_qualification import QualificationError
 from registry_graph_evidence import (
     expected_lineage,
@@ -644,7 +644,7 @@ class LineageContract(unittest.TestCase):
                 "fetch:source",
                 "fetch",
                 {
-                    "commit": "dcad7ca1ba2bf2946a792004647a8764b60bfef1",
+                    "commit": FINAL_REV,
                     "path": "registry-final",
                     "lean_toolchain": q.RELEASE,
                     "manifest_sha256": lock,
@@ -715,6 +715,7 @@ class LineageContract(unittest.TestCase):
             )
             self.assertEqual(isolated.call_count, 10)
             for name in (
+                "original-fallback-revision",
                 "different-child",
                 "inherited",
                 "fallback",
@@ -728,7 +729,9 @@ class LineageContract(unittest.TestCase):
                 "wrong-root-binary",
             ):
                 bad, bad_prior, bad_claim = copy.deepcopy((steps, prior, claim))
-                if name == "different-child":
+                if name == "original-fallback-revision":
+                    bad[0]["outputs"]["commit"] = ORIGINAL_FINAL_REV
+                elif name == "different-child":
                     bad[1]["outputs"]["registry_dependencies"][0]["manifest_sha256"] = (
                         "4" * 64
                     )

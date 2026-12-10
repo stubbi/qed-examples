@@ -20,7 +20,7 @@ on:
         required: true
         type: string
       final_verification:
-        description: Exact publicly verified Final run UUID
+        description: Exact publicly verified Final repeat-revision run UUID
         required: true
         type: string
       log_key_hex:

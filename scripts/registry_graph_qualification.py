@@ -20,9 +20,11 @@ from registry_final_worker import qualify_final_worker
 from registry_graph_trial import (
     FIXTURES,
     FINAL_REV,
-    git_env,
+    ORIGINAL_FINAL_REV,
+    FINAL_SOURCE_TREE,
+    FINAL_LOCK_SHA256,
+    exact_final_source_lock,
     measure_graph,
-    validate_final_lock,
 )
 
 
@@ -76,14 +78,7 @@ def main():
         tools = toolchain
         prior[fixture.package] = (admission, manifest)
         deliveries.append(delivery)
-    final_lock = subprocess.check_output(
-        ["git", "show", f"{FINAL_REV}:registry-final/lake-manifest.json"],
-        cwd=args.repo,
-        env=git_env(),
-        timeout=15,
-    )
-    q.require(len(final_lock) <= 1 << 20, "Final source lock exceeds bound")
-    validate_final_lock(q.decode(final_lock))
+    final_lock = exact_final_source_lock(args.repo)
     final = qualify_final_worker(
         q.https_get,
         args.final_verification,
@@ -110,6 +105,9 @@ def main():
         {
             "schema": "qed.registry-graph-external-qualification/v1",
             "client": FINAL_REV,
+            "original_client_revision": ORIGINAL_FINAL_REV,
+            "client_source_tree": FINAL_SOURCE_TREE,
+            "client_source_lock_sha256": FINAL_LOCK_SHA256,
             "final_worker": final,
             "toolchain_manifest_sha256": args.toolchain_manifest,
             "build_profile_sha256": args.build_profile,

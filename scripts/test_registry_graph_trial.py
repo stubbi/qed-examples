@@ -8,6 +8,7 @@ import os
 import subprocess
 import json
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from registry_qualification import lake_env, run, sha
@@ -16,6 +17,11 @@ from registry_graph_trial import (
     ALT,
     MID,
     FIXTURES,
+    FINAL_REV,
+    ORIGINAL_FINAL_REV,
+    FINAL_SOURCE_TREE,
+    FINAL_LOCK_SHA256,
+    exact_final_source_lock,
     Delivery,
     QualificationError,
     route_table,
@@ -188,6 +194,30 @@ class GraphContract(unittest.TestCase):
                     f.revision,
                 )
                 self.assertFalse((dep / ".lake/build").exists())
+
+    def test_repeat_fixture_has_identical_pinned_source_tree_and_lock(self):
+        repo = Path(__file__).resolve().parents[1]
+        self.assertNotEqual(FINAL_REV, ORIGINAL_FINAL_REV)
+        self.assertEqual(FINAL_REV, "64bd08b14dd7c7eb4b04bb30d4bc2cdb7a722d68")
+        for revision in (ORIGINAL_FINAL_REV, FINAL_REV):
+            tree = subprocess.check_output(
+                ["git", "rev-parse", f"{revision}:registry-final"], cwd=repo, text=True
+            ).strip()
+            self.assertEqual(tree, FINAL_SOURCE_TREE)
+        raw = exact_final_source_lock(repo)
+        self.assertEqual(sha(raw), FINAL_LOCK_SHA256)
+        self.assertTrue(validate_final_lock(json.loads(raw)))
+
+    def test_repeat_refuses_substituted_tree_lock_or_same_revision(self):
+        repo = Path(__file__).resolve().parents[1]
+        for field, value in (
+            ("FINAL_SOURCE_TREE", "0" * 40),
+            ("FINAL_LOCK_SHA256", "0" * 64),
+            ("FINAL_REV", ORIGINAL_FINAL_REV),
+        ):
+            with self.subTest(field=field), patch(f"registry_graph_trial.{field}", value):
+                with self.assertRaises(QualificationError):
+                    exact_final_source_lock(repo)
 
     def test_stock_final_lock_names_direct_and_inherited_exact_revisions(self):
         lock = json.loads(

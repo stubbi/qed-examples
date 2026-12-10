@@ -69,6 +69,18 @@ the full replay roster, including inherited modules, from the sealed kernel
 and axiom evidence. It does not substitute this evidence check for a kernel
 replay or trust a source's claim that it compiles.
 
+The first Final verification used ordinary fallback after preparation timed out.
+It remains a passing historical verification, not evidence of registry reuse.
+This qualifier targets the separate, already public revision
+`64bd08b14dd7c7eb4b04bb30d4bc2cdb7a722d68`. Its `registry-final` subtree is
+identical to the original `dcad7ca1ba2bf2946a792004647a8764b60bfef1` at Git tree
+`f5dd3769849f257787aaeed86a421acde648974b`. The raw Lake lock SHA-256 is
+`a21ad5968efeb76a498344211248eb6d9be09825fdca5361bb86fd2481e7682e` in both.
+The workflow checks both trees and locks before any client measurement. Its
+report names the original and repeat revisions separately. It rejects the
+original run as evidence for the repeat, regardless of its verdict. No proof
+is retried or submitted by this workflow.
+
 The stock Lake trial follows the exact Final lock (Alt and Mid direct, Base
 inherited). Its fresh lazy arm loads all three exact maps, fetches only the
 five modules actually used, verifies all fifteen restored artifacts and
