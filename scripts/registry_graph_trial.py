@@ -56,7 +56,13 @@ MID = Fixture(
     ("QedRegistryClient",),
 )
 FIXTURES = (BASE, ALT, MID)
-FINAL_REV = "dcad7ca1ba2bf2946a792004647a8764b60bfef1"
+# The first public Final run took ordinary fallback. A separately approved
+# repeat must name a distinct, already public Git revision of the same
+# fixture bytes; it must not relabel that earlier run.
+ORIGINAL_FINAL_REV = "dcad7ca1ba2bf2946a792004647a8764b60bfef1"
+FINAL_REV = "64bd08b14dd7c7eb4b04bb30d4bc2cdb7a722d68"
+FINAL_SOURCE_TREE = "f5dd3769849f257787aaeed86a421acde648974b"
+FINAL_LOCK_SHA256 = "a21ad5968efeb76a498344211248eb6d9be09825fdca5361bb86fd2481e7682e"
 REPO_URL = "https://github.com/stubbi/qed-examples"
 
 
@@ -256,7 +262,29 @@ def clone_dependency(repo, root, fixture):
     return package / fixture.directory
 
 
+def exact_final_source_lock(repo):
+    """Require the repeat and original public fixture's identical exact subtree and lock."""
+    require(FINAL_REV != ORIGINAL_FINAL_REV, "repeat source revision must be distinct")
+    locks = []
+    for revision in (ORIGINAL_FINAL_REV, FINAL_REV):
+        _, tree = run(["git", "rev-parse", f"{revision}:registry-final"], repo, git_env())
+        require(tree.strip() == FINAL_SOURCE_TREE, "exact Final source subtree differs")
+        raw = subprocess.check_output(
+            ["git", "show", f"{revision}:registry-final/lake-manifest.json"],
+            cwd=repo,
+            env=git_env(),
+            timeout=15,
+        )
+        require(len(raw) <= 1 << 20, "Final source lock exceeds bound")
+        checked_bytes(raw, FINAL_LOCK_SHA256)
+        validate_final_lock(decode(raw))
+        locks.append(raw)
+    require(locks[0] == locks[1], "repeat Final lock bytes differ from the original")
+    return locks[1]
+
+
 def clone_final(repo, root):
+    lock = exact_final_source_lock(repo)
     copy_fixture_source(
         repo,
         root,
@@ -272,7 +300,7 @@ def clone_final(repo, root):
             "lean-toolchain",
         },
     )
-    validate_final_lock(decode((root / "lake-manifest.json").read_bytes()))
+    require((root / "lake-manifest.json").read_bytes() == lock, "copied Final lock differs")
     return {
         fixture.package: clone_dependency(repo, root, fixture) for fixture in FIXTURES
     }
